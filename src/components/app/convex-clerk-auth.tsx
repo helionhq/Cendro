@@ -4,27 +4,32 @@ import { useAuth } from "@clerk/nextjs";
 import { ConvexProviderWithAuth, useConvexAuth } from "convex/react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { boundGetToken } from "@/lib/clerk-token";
-import { recordTransportEvent } from "@/lib/convex-transport-diagnostics";
 
-const RetryContext = createContext<{ attempt: number; failures: number; retry: () => void; recovered: () => void } | null>(null);
+type RetryState = { attempt: number; failures: number; retry: () => void; recovered: () => void };
 
-// Match the stock Clerk adapter's token selection and session/org invalidation.
-// Keep a bounded token fetch and retry generation because two failed token
-// fetches still leave Convex unauthenticated until setAuth is called again.
-function useClerkAuthForConvex() {
-  const { isLoaded, isSignedIn, sessionId, orgId, orgRole, sessionClaims, getToken } = useAuth();
+const RetryContext = createContext<RetryState | null>(null);
+
+function useRetry() {
   const retry = useContext(RetryContext);
   if (!retry) throw new Error("Missing Convex auth retry provider");
-  const fetchToken = useMemo(() => boundGetToken(getToken, undefined, sessionId), [getToken, sessionId]);
+  return retry;
+}
+
+// Mirrors convex/react-clerk's adapter, plus a token deadline and a retry
+// generation: Convex treats a null token as final until setAuth runs again.
+function useClerkAuthForConvex() {
+  const { isLoaded, isSignedIn, sessionId, orgId, orgRole, sessionClaims, getToken } = useAuth();
+  const { attempt } = useRetry();
+  const fetchToken = useMemo(() => boundGetToken(getToken), [getToken]);
   const fetchAccessToken = useCallback(
     ({ forceRefreshToken }: { forceRefreshToken: boolean }) =>
       fetchToken(sessionClaims?.aud === "convex"
         ? { skipCache: forceRefreshToken }
         : { template: "convex", skipCache: forceRefreshToken }),
-    // Convex re-runs setAuth when this callback changes. The principal and
-    // retry generation must invalidate it even though they aren't token args.
+    // Convex re-runs setAuth when this identity changes, so the principal and
+    // retry generation belong here even though the call doesn't read them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fetchToken, sessionId, orgId, orgRole, sessionClaims?.aud, retry.attempt],
+    [fetchToken, sessionId, orgId, orgRole, sessionClaims?.aud, attempt],
   );
   return useMemo(
     () => ({ isLoading: !isLoaded, isAuthenticated: isSignedIn ?? false, fetchAccessToken }),
@@ -35,19 +40,12 @@ function useClerkAuthForConvex() {
 function RetryFailedAuth() {
   const { isLoaded, isSignedIn, sessionId } = useAuth();
   const { isLoading, isAuthenticated } = useConvexAuth();
-  const retry = useContext(RetryContext)!;
-
-  useEffect(() => {
-    if (isAuthenticated) recordTransportEvent({ kind: "auth-confirmed" });
-  }, [isAuthenticated]);
+  const retry = useRetry();
 
   useEffect(() => {
     if (isAuthenticated) retry.recovered();
   }, [isAuthenticated, retry]);
 
-  // The token endpoint can recover without a session or network event. A null
-  // token is terminal to Convex's auth manager, so request a new handshake
-  // rather than leaving the tab unable to sign in until somebody reloads it.
   useEffect(() => {
     if (!isLoaded || !isSignedIn || isLoading || isAuthenticated) return;
     const timer = setTimeout(retry.retry, Math.min(5_000 * 2 ** Math.min(retry.failures, 4), 60_000));
@@ -61,19 +59,19 @@ export function ConvexClerkAuthProvider({ client, children }: {
   children?: React.ReactNode;
 }) {
   const { sessionId } = useAuth();
-  const [retryState, setRetryState] = useState<{ sessionId: typeof sessionId; attempt: number; failures: number }>({ sessionId, attempt: 0, failures: 0 });
-  const sameSession = retryState.sessionId === sessionId;
-  const attempt = sameSession ? retryState.attempt : 0;
-  const failures = sameSession ? retryState.failures : 0;
-  const retry = useCallback(() => setRetryState((state) => ({
-    sessionId,
-    attempt: (state.sessionId === sessionId ? state.attempt : 0) + 1,
-    failures: (state.sessionId === sessionId ? state.failures : 0) + 1,
-  })), [sessionId]);
-  const recovered = useCallback(() => setRetryState((state) =>
-    state.sessionId === sessionId && state.failures > 0 ? { ...state, failures: 0 } : state,
+  const [state, setState] = useState({ sessionId, attempt: 0, failures: 0 });
+  const current = state.sessionId === sessionId ? state : { sessionId, attempt: 0, failures: 0 };
+  const retry = useCallback(() => setState((previous) => {
+    const base = previous.sessionId === sessionId ? previous : { sessionId, attempt: 0, failures: 0 };
+    return { sessionId, attempt: base.attempt + 1, failures: base.failures + 1 };
+  }), [sessionId]);
+  const recovered = useCallback(() => setState((previous) =>
+    previous.sessionId === sessionId && previous.failures > 0 ? { ...previous, failures: 0 } : previous,
   ), [sessionId]);
-  const value = useMemo(() => ({ attempt, failures, retry, recovered }), [attempt, failures, retry, recovered]);
+  const value = useMemo(
+    () => ({ attempt: current.attempt, failures: current.failures, retry, recovered }),
+    [current.attempt, current.failures, retry, recovered],
+  );
   return (
     <RetryContext.Provider value={value}>
       <ConvexProviderWithAuth client={client} useAuth={useClerkAuthForConvex}>
