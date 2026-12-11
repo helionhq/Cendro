@@ -2,7 +2,7 @@
 
 import { convexTest } from "convex-test";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { api, internal } from "./_generated/api";
+import { api } from "./_generated/api";
 import schema from "./schema";
 import { defaultRoleCapabilities, defaultRoleNames, type Capability } from "../src/lib/permissions";
 
@@ -228,7 +228,6 @@ describe("production permission and validation fixes", () => {
     const admin = t.withIdentity(identity("admin"));
     const employee = t.withIdentity(identity("employee"));
 
-    // Create JD task with notes
     const jdTaskId = await admin.mutation(api.tasks.createJd, {
       companyId,
       title: "Daily Store Check",
@@ -238,7 +237,6 @@ describe("production permission and validation fixes", () => {
       assigneeMembershipIds: [employeeMembershipId],
     });
 
-    // Create One-time task with notes
     const oneTimeTaskId = await admin.mutation(api.tasks.createOneTime, {
       companyId,
       title: "Repair Front Hinge",
@@ -249,7 +247,6 @@ describe("production permission and validation fixes", () => {
       assigneeMembershipIds: [employeeMembershipId],
     });
 
-    // Verify initial notes
     const initialJd = await employee.query(api.tasks.getJd, { companyId, taskId: jdTaskId });
     const initialOneTime = await employee.query(api.tasks.getOneTime, { companyId, taskId: oneTimeTaskId });
     expect(initialJd.task.notes).toBe("Initial manager note");
@@ -257,7 +254,6 @@ describe("production permission and validation fixes", () => {
     expect(initialOneTime.task.notes).toBe("Initial repair note");
     expect(initialOneTime.canUpdate).toBe(true);
 
-    // Assigned employee edits notes via text mutation (drawer inline edit)
     await expect(employee.mutation(api.tasks.updateJdText, {
       companyId,
       taskId: jdTaskId,
@@ -270,13 +266,11 @@ describe("production permission and validation fixes", () => {
       notes: "Employee updated note for one-time",
     })).resolves.toBeNull();
 
-    // Verify updated notes
     const afterTextUpdateJd = await employee.query(api.tasks.getJd, { companyId, taskId: jdTaskId });
     const afterTextUpdateOneTime = await employee.query(api.tasks.getOneTime, { companyId, taskId: oneTimeTaskId });
     expect(afterTextUpdateJd.task.notes).toBe("Employee updated note for JD");
     expect(afterTextUpdateOneTime.task.notes).toBe("Employee updated note for one-time");
 
-    // Assigned employee edits notes via full update mutation (edit dialog)
     await expect(employee.mutation(api.tasks.updateJd, {
       companyId,
       taskId: jdTaskId,
@@ -300,7 +294,6 @@ describe("production permission and validation fixes", () => {
     expect(afterFullUpdateJd.task.notes).toBe("Employee final note via dialog");
     expect(afterFullUpdateOneTime.task.notes).toBe("Employee final note via dialog");
 
-    // Verify non-assigned employee cannot update notes on an admin-assigned task
     const adminJdTaskId = await admin.mutation(api.tasks.createJd, {
       companyId,
       title: "Admin Only Task",
@@ -487,9 +480,7 @@ describe("production permission and validation fixes", () => {
       const role = await ctx.db.query("roles").withIndex("by_company_and_name", (q) => q.eq("companyId", companyId).eq("name", "Admin")).unique();
       return role!._id;
     });
-    // Removing manage_roles from the only remaining role-managing role fails.
     await expect(t.withIdentity(identity("admin")).mutation(api.roles.update, { companyId, roleId: adminRoleId, name: "Admin", capabilities: ["tasks:comment"] })).rejects.toThrow("At least one active member");
-    // Reassigning the last role admin also fails.
     await expect(t.withIdentity(identity("admin")).mutation(api.roles.assign, { companyId, membershipIds: [adminMembershipId], role: "Employee" })).rejects.toThrow("At least one active member");
   });
 
@@ -583,7 +574,6 @@ describe("production permission and validation fixes", () => {
     expect(task?.description).toBeUndefined();
     expect(task?.time).toBeUndefined();
 
-    // Completing and then uncompleting clears completedAt and completedByMembershipId
     await t.withIdentity(identity("admin")).mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId });
     const completedTask = await t.run(async (ctx) => await ctx.db.get(taskId));
     expect(completedTask?.completedAt).toBeTypeOf("number");
@@ -624,7 +614,6 @@ describe("production permission and validation fixes", () => {
       return await ctx.db.get(membership!.userId);
     });
 
-    // Admin updates employee name
     await expect(
       t.withIdentity(identity("admin")).mutation(api.companyManagement.updateMemberName, {
         companyId,
@@ -634,7 +623,6 @@ describe("production permission and validation fixes", () => {
       }),
     ).resolves.toBe(employeeUser!._id);
 
-    // Verify in overview for this company
     const overview = await t.withIdentity(identity("admin")).query(api.companyManagement.overview, { companyId });
     const updatedUser = overview.users.find((u) => u.membership._id === employeeMembershipId);
     expect(updatedUser?.user).toMatchObject({
@@ -644,11 +632,9 @@ describe("production permission and validation fixes", () => {
       secondName: "Doe",
     });
 
-    // Verify the global appUsers record is NOT modified (tenant isolation)
     const rawUser = await t.run(async (ctx) => await ctx.db.get(employeeUser!._id));
     expect(rawUser?.firstName).toBe("Employee");
 
-    // Verify in a second company that the employee's name remains the global profile name
     const secondCompanyId = await t.run(async (ctx) => {
       const now = Date.now();
       const cId = await ctx.db.insert("companies", { name: "Beta Corp", createdAt: now });
@@ -662,13 +648,11 @@ describe("production permission and validation fixes", () => {
     expect(betaEmployee?.user.firstName).toBe("Employee");
     expect(betaEmployee?.user.name).toBe("Employee");
 
-    // Verify audit event
     const auditEvents = await t.run(async (ctx) => {
       return await ctx.db.query("auditEvents").withIndex("by_company", (q) => q.eq("companyId", companyId)).take(10);
     });
     expect(auditEvents.find((e) => e.action === "user.update_name")).toBeDefined();
 
-    // Verify explicit blank last name override is preserved
     await t.run(async (ctx) => {
       await ctx.db.patch(employeeUser!._id, { secondName: "GlobalSurname" });
     });
@@ -683,14 +667,12 @@ describe("production permission and validation fixes", () => {
     expect(clearedUser?.user.secondName).toBe("");
     expect(clearedUser?.user.name).toBe("Jane");
 
-    // Verify accessStatus returns company-scoped displayName
     const employeeAccess = await t.withIdentity(identity("employee")).query(api.companies.accessStatus, {});
     if (employeeAccess.status === "ready") {
       const companyEntry = employeeAccess.companies.find((c) => c.company._id === companyId);
       expect(companyEntry?.displayName).toBe("Jane");
     }
 
-    // Validation: empty first name is rejected
     await expect(
       t.withIdentity(identity("admin")).mutation(api.companyManagement.updateMemberName, {
         companyId,
@@ -700,7 +682,6 @@ describe("production permission and validation fixes", () => {
       }),
     ).rejects.toThrow("First name is required.");
 
-    // Unauthorized: regular employee cannot update another user's name
     await expect(
       t.withIdentity(identity("employee")).mutation(api.companyManagement.updateMemberName, {
         companyId,
@@ -731,7 +712,6 @@ describe("production permission and validation fixes", () => {
       }
     });
 
-    // No-match search returns empty page with isDone: true
     const noMatch = await admin.query(api.tasks.listOneTimeRows, {
       companyId,
       search: "NonexistentQueryXYZ",
@@ -739,7 +719,6 @@ describe("production permission and validation fixes", () => {
     });
     expect(noMatch.page).toHaveLength(0);
 
-    // Filter-aware search finds matching task
     const rareMatch = await admin.query(api.tasks.listOneTimeRows, {
       companyId,
       search: "Rare Needle",
@@ -748,7 +727,6 @@ describe("production permission and validation fixes", () => {
     expect(rareMatch.page).toHaveLength(1);
     expect(rareMatch.page[0].title).toBe("Rare Needle Task");
 
-    // Filter by priority
     const highPriority = await admin.query(api.tasks.listOneTimeRows, {
       companyId,
       priority: "high",
@@ -772,7 +750,6 @@ describe("production permission and validation fixes", () => {
     const branchId = await t.run(async (ctx) => await ctx.db.insert("branches", { companyId, name: "Downtown", createdAt: Date.now(), updatedAt: Date.now() }));
     const sopId = await admin.mutation(api.sops.create, { companyId, title: "Original Title", content: "Original Content", scopeType: "company", branchIds: [], departmentIds: [], userMembershipIds: [] });
 
-    // Atomic success
     await admin.mutation(api.sops.update, {
       companyId,
       sopId,
@@ -790,7 +767,6 @@ describe("production permission and validation fixes", () => {
     expect(updatedSop.scopeType).toBe("branch");
     expect(updatedSop.branchIds).toEqual([branchId]);
 
-    // Validation failure on scope rolls back entire edit
     await expect(admin.mutation(api.sops.update, {
       companyId,
       sopId,

@@ -1,5 +1,4 @@
 export const sopListOrderLimit = 2_000;
-// SOP IDs are ASCII, so the serialized JSON string length matches the payload's bytes.
 export const sopListOrderMaxSerializedBytes = 128 * 1024;
 
 export type SopListSortDirection = "asc" | "desc";

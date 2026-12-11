@@ -27,14 +27,12 @@ export async function createAuthzFixture() {
   const now = Date.now();
 
   const data = await t.run(async (ctx) => {
-    // Company A
     const companyA = await ctx.db.insert("companies", { name: "Company A", createdAt: now });
     const branchA1 = await ctx.db.insert("branches", { companyId: companyA, name: "Branch A1", order: 0, createdAt: now, updatedAt: now });
     const branchA2 = await ctx.db.insert("branches", { companyId: companyA, name: "Branch A2", order: 1, createdAt: now, updatedAt: now });
     const deptA1 = await ctx.db.insert("departments", { companyId: companyA, branchId: branchA1, name: "Dept A1", order: 0, createdAt: now, updatedAt: now });
     const deptA2 = await ctx.db.insert("departments", { companyId: companyA, branchId: branchA2, name: "Dept A2", order: 1, createdAt: now, updatedAt: now });
 
-    // Users & Memberships in Company A
     const adminUser = await ctx.db.insert("appUsers", { clerkSubject: "clerk|adminA", email: "admina@example.com", firstName: "Admin", secondName: "A", createdAt: now, updatedAt: now });
     const adminM = await ctx.db.insert("companyMemberships", { companyId: companyA, userId: adminUser, role: "Admin", active: true, createdAt: now, updatedAt: now });
 
@@ -50,19 +48,16 @@ export async function createAuthzFixture() {
     const inactiveUser = await ctx.db.insert("appUsers", { clerkSubject: "clerk|inactiveA", email: "inactivea@example.com", firstName: "Inactive", secondName: "A", createdAt: now, updatedAt: now });
     const inactiveM = await ctx.db.insert("companyMemberships", { companyId: companyA, userId: inactiveUser, role: "Employee", active: false, createdAt: now, updatedAt: now });
 
-    // Assignments for Employees
     await ctx.db.insert("userBranchAssignments", { companyId: companyA, membershipId: employee1M, branchId: branchA1 });
     await ctx.db.insert("userDepartmentAssignments", { companyId: companyA, membershipId: employee1M, departmentId: deptA1 });
 
     await ctx.db.insert("userBranchAssignments", { companyId: companyA, membershipId: employee2M, branchId: branchA2 });
     await ctx.db.insert("userDepartmentAssignments", { companyId: companyA, membershipId: employee2M, departmentId: deptA2 });
 
-    // Scopes for Manager (manages branchA1, deptA1, and employee1M)
     await ctx.db.insert("managerBranchScopes", { companyId: companyA, managerMembershipId: managerM, branchId: branchA1, updatedAt: now });
     await ctx.db.insert("managerDepartmentScopes", { companyId: companyA, managerMembershipId: managerM, departmentId: deptA1, updatedAt: now });
     await ctx.db.insert("managerUserScopes", { companyId: companyA, managerMembershipId: managerM, userMembershipId: employee1M, updatedAt: now });
 
-    // Company B (Isolation)
     const companyB = await ctx.db.insert("companies", { name: "Company B", createdAt: now });
     const branchB1 = await ctx.db.insert("branches", { companyId: companyB, name: "Branch B1", order: 0, createdAt: now, updatedAt: now });
     const deptB1 = await ctx.db.insert("departments", { companyId: companyB, branchId: branchB1, name: "Dept B1", order: 0, createdAt: now, updatedAt: now });
@@ -73,7 +68,6 @@ export async function createAuthzFixture() {
     const employeeBUser = await ctx.db.insert("appUsers", { clerkSubject: "clerk|employeeB", email: "employeeb@example.com", firstName: "Employee", secondName: "B", createdAt: now, updatedAt: now });
     const employeeBM = await ctx.db.insert("companyMemberships", { companyId: companyB, userId: employeeBUser, role: "Employee", active: true, createdAt: now, updatedAt: now });
 
-    // Default role documents (post-migration state) for both companies.
     for (const companyId of [companyA, companyB]) {
       for (const name of defaultRoleNames) {
         await ctx.db.insert("roles", { companyId, name, capabilities: [...defaultRoleCapabilities[name]], createdAt: now, updatedAt: now });

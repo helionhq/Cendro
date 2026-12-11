@@ -100,17 +100,11 @@ function compactText(value?: string | null, max = 700) {
 
 function safeError(error: unknown) {
   if (error instanceof AiToolDenied || error instanceof AiToolNotFound || error instanceof AiToolInputError) return error.message;
-  // Convex functions report user-facing failures as ConvexError, whose .data is
-  // the thrown message. Pass those through so the agent can explain the
-  // specific denial or validation failure instead of a generic error.
   const data = (error as { data?: unknown } | null)?.data;
   if (typeof data === "string" && data.trim()) return data;
   return "The requested action could not be completed.";
 }
 
-// A committed write can land outside the actor's own visibility (an SOP scoped
-// to someone else, a task assigned away): the follow-up read failing must not
-// read as a failed write, or a retry would create duplicates.
 async function readBack<T>(promise: Promise<T>): Promise<T | null> {
   try {
     return await promise;

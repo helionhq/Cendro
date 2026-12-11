@@ -7,8 +7,6 @@ export const SHELL_AUTO_RELOAD_MS = 45_000;
 export const SHELL_MAX_AUTO_RELOADS = 2;
 const RELOADS_KEY = "cendro.shellReloads";
 
-// Null when the counter can't persist: without it each reload would start at
-// zero, so automatic reloads stay off and only the manual retry remains.
 function persistedReloads(): number | null {
   try {
     const count = Number(sessionStorage.getItem(RELOADS_KEY)) || 0;
@@ -26,8 +24,6 @@ function reload(count: number) {
   window.location.reload();
 }
 
-// Pending Convex auth is not reloaded: the SDK is already reconnecting, and a
-// reload would discard its backoff and its choice of socket route.
 export function useShellStall(waiting: boolean, waitingOnConvexAuth: boolean) {
   const [stalled, setStalled] = useState(false);
 

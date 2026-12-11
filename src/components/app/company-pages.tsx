@@ -53,10 +53,6 @@ import { browserTimeZone, DEFAULT_TIME_ZONE, timeZoneOptions } from "@/lib/time-
 import { cn, formatDate, initials } from "@/lib/utils";
 import { canAccessCompanyManagement, capabilityGroups, capabilityLabels, type Capability } from "@/lib/permissions";
 
-/* ============================================================== */
-/*  Types                                                          */
-/* ============================================================== */
-
 type MembershipCore = { _id: Id<"companyMemberships">; role: string; active: boolean; createdAt: number };
 type Scope = { branchIds: Id<"branches">[]; departmentIds: Id<"departments">[]; userMembershipIds: Id<"companyMemberships">[] };
 type UserRow = {
@@ -140,10 +136,6 @@ const TAB_COPY: Record<TabValue, { title: string; description: string }> = {
 function roleBadgeTone(name: string) {
   return roleTone[name] ?? "neutral";
 }
-
-/* ============================================================== */
-/*  Shared UI                                                      */
-/* ============================================================== */
 
 function MemberAvatar({ name, email, size = "sm" }: { name: string; email: string; size?: "sm" | "md" }) {
   const dim = size === "md" ? "h-7 w-7 text-[11px]" : "h-6 w-6 text-[10px]";
@@ -311,10 +303,6 @@ function PeopleCellMenu<T extends string>({
   );
 }
 
-/* ============================================================== */
-/*  General tab                                                    */
-/* ============================================================== */
-
 function CompanyContentHeader({ tab }: { tab: TabValue }) {
   const copy = TAB_COPY[tab];
 
@@ -370,8 +358,6 @@ function GeneralTab({
   onRemoveHoliday: (holidayId: Id<"companyHolidays">) => Promise<void> | void;
 }) {
   const options = timeZoneOptions(timeZone);
-  // The saved preferred admin stays visible after they lose the ability to
-  // confirm, so the setting reads truthfully and can be cleared.
   const savedPreferredAdminId = data.company?.preferredAdminMembershipId ?? null;
   const savedPreferredAdmin = data.company?.preferredAdmin?._id === savedPreferredAdminId ? data.company?.preferredAdmin : null;
   const preferredAdminChoices = preferredAdminOptions && savedPreferredAdminId && !preferredAdminOptions.some((option) => option._id === savedPreferredAdminId)
@@ -485,9 +471,6 @@ const WEEKDAY_OPTIONS = [
   { value: 0, label: "Sunday" },
 ];
 
-// Stored holiday dates are calendar dates ("YYYY-MM-DD"), not instants:
-// formatting in UTC keeps the label on the stored day regardless of the
-// viewer's timezone.
 function formatCalendarDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
@@ -500,9 +483,6 @@ function formatMonthDay(value: string) {
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(date);
 }
 
-// Yearly ranges print as month-days ("Dec 24 – Jan 6") — the entered year is
-// ignored by the backend — with recurrence carried by the "Yearly" badge on the
-// row. One-time ranges compress shared year/month ("Dec 24 – 26, 2026").
 function holidayRangeLabel(holiday: CalendarHoliday) {
   const start = new Date(holiday.startDate);
   const end = new Date(holiday.endDate);
@@ -548,7 +528,6 @@ function WorkCalendarSection({
     const next = new Set(workingDays);
     if (on) next.add(day);
     else {
-      // Keep at least one working day; the backend rejects an empty list.
       if (next.size === 1) return;
       next.delete(day);
     }
@@ -685,10 +664,6 @@ function HolidayDialog({
   const [yearly, setYearly] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Seed the draft once per dialog session (keyed by the holiday id): the
-  // calendar is a live query, so an unrelated update to this row must not
-  // reset fields the user is mid-way through editing. sessionRef distinguishes
-  // successive opens of the same target for the stale-save guard in submit.
   const seededKeyRef = useRef<string | null>(null);
   const sessionRef = useRef(0);
   useEffect(() => {
@@ -707,9 +682,6 @@ function HolidayDialog({
     setSaving(false);
   }, [open, holiday]);
 
-  // The non-modal dialog leaves the page behind it in the tab order; inert it
-  // so keyboard and assistive-tech users stay inside the dialog. The DateField
-  // popover portals to body after this runs, so it stays reachable.
   useEffect(() => {
     if (!open) return;
     const inerted: HTMLElement[] = [];
@@ -726,12 +698,9 @@ function HolidayDialog({
   const submit = async () => {
     const trimmed = name.trim();
     if (!trimmed || !start || saving) return;
-    // A save from an earlier session must not close or update a dialog the
-    // user has since closed and reopened.
     const session = sessionRef.current;
     setSaving(true);
     try {
-      // Keep the dialog filled when the save fails so the entry isn't lost.
       if ((await onSave(trimmed, start, end || start, yearly)) && session === sessionRef.current) {
         onOpenChange(false);
       }
@@ -741,12 +710,6 @@ function HolidayDialog({
   };
 
   return (
-    // Non-modal on purpose: a modal dialog sets pointer-events:none on body
-    // and traps focus inside Dialog.Content, which would make DateField's
-    // body-portaled calendar popover unreachable by mouse and keyboard. The
-    // overlay, the inert background above, and the outside-interaction guards
-    // below keep the rest of the page inert and the dialog open, so it still
-    // behaves modally.
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={false}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
@@ -837,10 +800,6 @@ function HolidayDialog({
     </Dialog.Root>
   );
 }
-
-/* ============================================================== */
-/*  Structure tab                                                  */
-/* ============================================================== */
 
 const BRANCH_GROUP = "branches";
 const BRANCH_TYPE = "branch";
@@ -1015,15 +974,10 @@ function StructureTab({
   const [newBranchName, setNewBranchName] = useState("");
   const [newDeptByBranch, setNewDeptByBranch] = useState<Record<string, string>>({});
   const isDragging = useRef(false);
-  // In-flight optimistic structure ops: an unrelated overview update must not
-  // snap a just-dropped node back before its mutation commits.
   const pendingStructureOps = useRef(0);
-  // Set when an overview update arrives during a drag or pending op; the last
-  // settling op replays it so a skipped update cannot stay hidden forever.
   const skippedReseed = useRef(false);
   const [structureOpsDrained, setStructureOpsDrained] = useState(0);
 
-  // Re-seed from real-time data when no drag or pending save is in progress.
   useEffect(() => {
     if (isDragging.current || pendingStructureOps.current > 0) {
       skippedReseed.current = true;
@@ -1055,7 +1009,6 @@ function StructureTab({
     return map;
   }, [branches, departments]);
 
-  // Single pass over users; per-row lookups become map reads.
   const memberCounts = useMemo(() => {
     const byBranch = new Map<string, number>();
     const byDepartment = new Map<string, number>();
@@ -1086,9 +1039,6 @@ function StructureTab({
     });
   }
 
-  // Deletes feel instant: once confirmed, the node leaves the local tree
-  // immediately and comes back if the mutation rejects. Confirm before
-  // mutating local state — a cancelled confirm resolves without deleting.
   async function deleteBranchOptimistic(branchId: Id<"branches">) {
     if (!window.confirm("Delete this branch? Departments and assignments must be removed first.")) return;
     const previousBranches = branches;
@@ -1166,7 +1116,6 @@ function StructureTab({
       const { source, target } = event.operation;
       if (!source) return;
 
-      // Dropped onto a branch drop zone → append only departments to that branch.
       if (target?.data?.kind === "branchZone") {
         if (source.data?.kind !== DEPT_TYPE) return;
         void commitDepartmentToBranch(source.id as Id<"departments">, target.data.branchId as Id<"branches">);
@@ -1175,7 +1124,6 @@ function StructureTab({
 
       if (!isSortable(source)) return;
 
-      // Branch reorder (top-level group).
       if (source.data?.kind === BRANCH_TYPE) {
         if (source.initialGroup !== BRANCH_GROUP || source.initialIndex === source.index) return;
         const previousBranches = branches;
@@ -1185,15 +1133,12 @@ function StructureTab({
         return;
       }
 
-      // Department move (within or across branches).
       if (source.data?.kind !== DEPT_TYPE) return;
       const fromBranch = source.initialGroup as Id<"branches">;
       const toBranch = source.group as Id<"branches">;
       if (!fromBranch || !toBranch) return;
       void commitDepartmentSort(source.id as Id<"departments">, fromBranch, toBranch, source.index);
     } finally {
-      // A cancelled or no-op drop never reaches withStructureOp — replay any
-      // overview update skipped during the drag once nothing is pending.
       if (skippedReseed.current && pendingStructureOps.current === 0) setStructureOpsDrained((tick) => tick + 1);
     }
   }
@@ -1313,10 +1258,6 @@ function StructureTab({
     </div>
   );
 }
-
-/* ============================================================== */
-/*  Edit member name dialog                                        */
-/* ============================================================== */
 
 function EditMemberNameDialog({
   open,
@@ -1439,10 +1380,6 @@ function EditMemberNameDialog({
     </Dialog.Root>
   );
 }
-
-/* ============================================================== */
-/*  People tab                                                     */
-/* ============================================================== */
 
 type PeopleView = "members" | "invited";
 
@@ -1644,10 +1581,6 @@ function PeopleTab({
     </div>
   );
 }
-
-/* ============================================================== */
-/*  Roles tab                                                      */
-/* ============================================================== */
 
 type RoleDraft = { name: string; capabilities: Set<Capability> };
 
@@ -1989,10 +1922,6 @@ function RolesTab({
   );
 }
 
-/* ============================================================== */
-/*  Invite dialog                                                  */
-/* ============================================================== */
-
 function InviteDialog({
   open,
   onOpenChange,
@@ -2021,7 +1950,6 @@ function InviteDialog({
     }
   }, [open, data.roles]);
 
-  // Reset department when branch changes (departments are scoped to branches)
   useEffect(() => {
     if (!branchId) {
       setDepartmentId("");
@@ -2151,10 +2079,6 @@ function InviteDialog({
     </Dialog.Root>
   );
 }
-
-/* ============================================================== */
-/*  Member access dialog                                           */
-/* ============================================================== */
 
 type AccessDraft = {
   role: string;
@@ -2525,10 +2449,6 @@ function MemberAccessDialog({
   );
 }
 
-/* ============================================================== */
-/*  Sidebar nav                                                    */
-/* ============================================================== */
-
 function CompanySidebar({ tab, setTab, tabs }: { tab: TabValue; setTab: (value: TabValue) => void; tabs: typeof TABS }) {
   return (
     <aside className="company-nav" aria-label="Company management sections">
@@ -2555,10 +2475,6 @@ function CompanySidebar({ tab, setTab, tabs }: { tab: TabValue; setTab: (value: 
     </aside>
   );
 }
-
-/* ============================================================== */
-/*  Skeleton                                                       */
-/* ============================================================== */
 
 function CompanySkeleton() {
   return (
@@ -2588,10 +2504,6 @@ function CompanySkeleton() {
     </div>
   );
 }
-
-/* ============================================================== */
-/*  Page                                                           */
-/* ============================================================== */
 
 export default function Company() {
   const { activeCompanyId, active } = useCompany();
@@ -2637,7 +2549,6 @@ export default function Company() {
       } as any);
     }
   });
-  // Only members who can confirm tasks can be the preferred admin.
   const confirmers = useQuery(
     api.tasks.eligibleConfirmers,
     activeCompanyId && active?.capabilities.includes("company:manage_settings") ? { companyId: activeCompanyId } : "skip",
@@ -2659,7 +2570,6 @@ export default function Company() {
   const addHoliday = useMutation(api.workCalendar.addHoliday).withOptimisticUpdate((localStore, args) => {
     const current = localStore.getQuery(api.workCalendar.get, { companyId: args.companyId }) as WorkCalendarData | undefined;
     if (current) {
-      // Repeating ranges keep their entered order; one-time ranges normalize.
       const swap = args.recursYearly !== true && args.startDate > args.endDate;
       const startDate = swap ? args.endDate : args.startDate;
       const endDate = swap ? args.startDate : args.endDate;
@@ -2672,7 +2582,6 @@ export default function Company() {
   const updateHoliday = useMutation(api.workCalendar.updateHoliday).withOptimisticUpdate((localStore, args) => {
     const current = localStore.getQuery(api.workCalendar.get, { companyId: args.companyId }) as WorkCalendarData | undefined;
     if (current) {
-      // Same normalization the backend applies to one-time ranges.
       const swap = args.recursYearly !== true && args.startDate > args.endDate;
       const startDate = swap ? args.endDate : args.startDate;
       const endDate = swap ? args.startDate : args.endDate;
@@ -2821,8 +2730,6 @@ export default function Company() {
   const [error, setError] = useState<string | null>(null);
   const autoTimeZoneAttempts = useRef<Set<string>>(new Set());
 
-  // Each draft follows only its own stored field (and the company), so saving
-  // another setting such as the preferred admin keeps an unsaved draft.
   const overviewLoaded = data !== undefined;
   const loadedCompanyId = data?.company?._id;
   const storedCompanyName = data?.company?.name ?? active?.company.name ?? "";

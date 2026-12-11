@@ -176,7 +176,6 @@ type UploadedPhoto = {
   size: number;
 };
 
-/** Wire shape accepted by create/update validators; keeps local display fields out. */
 function photoInput(photo: UploadedPhoto | null) {
   if (!photo) return undefined;
   return { storageId: photo.storageId, claimId: photo.claimId, fileName: photo.fileName };
@@ -286,7 +285,6 @@ export function useFleetPhotoUpload(companyId: Id<"companies">) {
     }
   }
 
-  // Closing the dialog without saving releases the uploaded blob immediately.
   useEffect(() => () => {
     const current = photoRef.current;
     if (current) void discardRef.current({ companyId, claimId: current.claimId }).catch(() => {});
@@ -406,10 +404,6 @@ export function DialogFooter({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Start / edit trip
-// ---------------------------------------------------------------------------
-
 export function StartTripDialog({
   companyId,
   now,
@@ -506,7 +500,6 @@ export function StartTripDialog({
     if (!trip?.placeId || placesResult === undefined) return;
     if (destinationKind !== "place") return;
     if (places.some((place) => place._id === trip.placeId)) return;
-    // The saved place was archived: keep the trip's label as an "Other" trip.
     setDestinationKind("other");
     setOtherDestination(trip.destination);
     setPlaceId("");
@@ -839,10 +832,6 @@ export function StartTripDialog({
   }
 }
 
-// ---------------------------------------------------------------------------
-// Trip detail
-// ---------------------------------------------------------------------------
-
 export type TripSheetTrip = {
   _id: Id<"fleetTrips">;
   vehicleId: Id<"fleetVehicles">;
@@ -1096,10 +1085,6 @@ function FactRow({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Log an unlogged movement as a trip
-// ---------------------------------------------------------------------------
-
 export function LogAsTripDialog({
   companyId,
   now,
@@ -1274,10 +1259,6 @@ export function LogAsTripDialog({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Mark reviewed
-// ---------------------------------------------------------------------------
-
 export function ReviewAlertDialog({
   companyId,
   alert,
@@ -1311,8 +1292,6 @@ export function ReviewAlertDialog({
     setSaving(true);
     setError(null);
     try {
-      // Resolve first: setVehicleTripLogging resolves open movement alerts with
-      // its own system note, so running it first would discard the reviewer's note.
       await resolveAlert({
         companyId,
         alertId: alert._id,
@@ -1388,10 +1367,6 @@ export function ReviewAlertDialog({
     </FleetDialogFrame>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Add / edit place
-// ---------------------------------------------------------------------------
 
 const radiusOptions = [
   { value: 100, label: "Very close — 100 m" },
@@ -1707,10 +1682,6 @@ export function PlaceDialog({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Existing fuel and service dialogs
-// ---------------------------------------------------------------------------
-
 export function FuelDialog({
   mode,
   companyId,
@@ -1751,10 +1722,7 @@ export function FuelDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedVehicle = vehicles?.find((vehicle) => vehicle._id === vehicleId);
-  // Leaving the date at today means "now": the server may default the reading.
   const isNow = !editing && dateValue === dateFieldFromTimestamp(now, timeZone);
-  // Fuel always needs an odometer; only a fill-up made now can borrow the
-  // tracker reading, so one is required when there is no reading to borrow.
   const odometerRequired = !editing && (!isNow || selectedVehicle?.odometerKm == null);
 
   useEffect(() => {
@@ -1986,7 +1954,6 @@ export function ServiceDialog({
   const [error, setError] = useState<string | null>(null);
 
   const selectedVehicle = vehicles?.find((vehicle) => vehicle._id === vehicleId);
-  // Leaving the date at today means "now": the server may default the reading.
   const isNow = !editing && dateValue === dateFieldFromTimestamp(now, timeZone);
 
   useEffect(() => {

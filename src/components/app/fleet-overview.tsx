@@ -138,8 +138,6 @@ function OverviewContent() {
     args: activeCompanyId && canView ? { companyId: activeCompanyId, now } : "skip",
   });
 
-  // Cache the last successful payload per company so a workspace switch can
-  // never show another tenant's fleet.
   const [lastOverview, setLastOverview] = useState<{
     companyId: string;
     data: Overview;
@@ -203,14 +201,10 @@ function OverviewContent() {
     (!overview && overviewResult.status === "pending") ||
     (!activity && activityResult.status === "pending");
 
-  // A pending or failed connection query says nothing about the tracker; only a
-  // successful response may show the disconnected UI or hide Sync now.
   const connectionKnown = connectionResult.status === "success";
   const connected = connectionKnown && connection?.connected === true;
   const disconnected = connectionKnown && connection?.connected === false;
   const board = overview?.vehicleBoard ?? [];
-  // Prefer the loaded board: a failed connection query must not replace a
-  // loaded dashboard with the "Connect your tracker" empty state.
   const hasVehicles = overview ? board.length > 0 : (connection?.vehicleCount ?? 0) > 0;
   const allOnTrip = board.length > 0 && board.every((vehicle) => vehicle.status === "on_trip");
   const canStartTrip = canLog && board.length > 0 && !allOnTrip;

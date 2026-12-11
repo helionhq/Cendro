@@ -175,7 +175,6 @@ const sopListPreferenceMessages: ListPreferenceControllerOptions = {
 type SopRow = SopListOrderingRow & {
   reference: string;
   title: string;
-  // List rows no longer carry content; content search goes through sops.contentSearchIds.
   content?: string;
   scopeType: ScopeType;
   branchIds: string[];
@@ -362,9 +361,6 @@ function SopDialog({
   const scopeOptions = useQuery(api.sops.scopeOptions, open && activeCompanyId && canLoadSopScopeOptions(active) ? { companyId: activeCompanyId } : "skip") as SopScopeOptions | undefined;
   const scopeTargetValid = scopeType === "company" || (scopeType === "branch" ? Boolean(branchId) : scopeType === "department" ? Boolean(departmentId) : Boolean(userMembershipId));
 
-  // List rows and detail previews omit the body, so an edit dialog opened from
-  // one must load the full SOP — otherwise a title-only save would erase the
-  // stored content. Saving stays blocked until the body is known.
   const fullSopResult = useQuery_experimental({
     query: api.sops.get,
     args: open && mode === "edit" && sop?._id && sop?.content === undefined && activeCompanyId
@@ -374,9 +370,6 @@ function SopDialog({
   const fullSop = fullSopResult.status === "success" ? fullSopResult.data : undefined;
   const originalContent = sop?.content ?? fullSop?.content;
   const contentLoaded = mode !== "edit" || originalContent !== undefined;
-  // Change detection compares against the seeded baselines, not the live query
-  // values — a concurrent remote edit must not turn an unrelated local edit
-  // into a body or title overwrite.
   const titleBaseline = useRef("");
   const contentBaseline = useRef("");
   const contentSeeded = useRef(false);
@@ -424,8 +417,6 @@ function SopDialog({
       setDepartmentId("");
       setUserMembershipId("");
     } else {
-      // The body seeds only once per open — a cached fullSop already seeded it
-      // in the effect above, and a still-loading one seeds when it resolves.
       if (!contentSeeded.current && sop?.content !== undefined) {
         contentSeeded.current = true;
         contentBaseline.current = sop.content;
@@ -815,8 +806,6 @@ function SortableSopRow({
   onPrefetchDetails: () => void;
   children: ReactNode;
 }) {
-  // On touch there's no hover to reveal the OPEN chip, so any non-interactive
-  // part of an editable row also opens the drawer; cell editors keep their taps.
   const coarse = useIsCoarsePointer();
   const tapOpens = !rowCanEdit || coarse;
   return (
@@ -890,8 +879,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
     activeCompanyId && debouncedSearch.trim() ? { companyId: activeCompanyId, query: debouncedSearch } : "skip",
   );
   const contentMatchIds = useMemo(() => {
-    // Body-match IDs belong to the debounced query; while the input is ahead
-    // of the debounce they would let rows pass for a stale search term.
     if (!debouncedSearch.trim() || search !== debouncedSearch) return null;
     return new Set(contentSearchResult?.ids?.map(String) ?? []);
   }, [contentSearchResult, debouncedSearch, search]);
@@ -901,7 +888,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
     return {
       sort: preferenceResult.sort as SopListSort,
       customOrder: preferenceResult.customOrder?.map(String) ?? null,
-      // SOP preferences are always vectors; normalizing here keeps acknowledgement checks consistent.
       orderFormat: "vector",
       revision: preferenceResult.revision,
     };
@@ -961,8 +947,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
   }, [activePreference?.customOrder, activeSort, rows, sortOptions]);
   const filteredRows = useMemo(
     () => filterSopListRows(orderedRows, {
-      // Title/reference match instantly on each keystroke; body matches arrive
-      // via the debounced server content search.
       search,
       view: effectiveSopView,
       scope: scopeFilter,
@@ -984,8 +968,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
   const selectedSopId = selectionCount === 1 ? Array.from(selectedIds)[0] : null;
   const selectedSop = selectedSopId ? rows.find((sop) => sop._id === selectedSopId) ?? null : null;
   const canEditSelectedSop = Boolean(selectedSop && (selectedSop.canUpdate ?? canManageSop(active, selectedSop.scopeType as ScopeType)));
-  // The rendered window grows independently of page exhaustion so streamed-in
-  // pages become visible as they arrive.
   const hasMoreRenderedRows = renderedRows.length < filteredRows.length;
   const dragDisabled = !customOrderingEnabled || preferenceState.sorting;
   const dragDisabledReason = customOrderingEnabled ? undefined
@@ -1008,7 +990,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
     wrapperRef: dragWrapperRef,
     bodyRef: dragBodyRef,
     onDrop(sourceId, insertion) {
-      // The persistence layer applies the move to every filtered row, not just the rendered chunk.
       const visible = filteredRows.map((sop) => sop._id);
       const nextVisible = insertListItem(visible, sourceId, insertion);
       if (sameListOrder(visible, nextVisible)) return;
@@ -1143,9 +1124,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
       else await removeBulk({ companyId: activeCompanyId, sopIds: ids as Id<"sops">[] });
       setSelectedIds(new Set());
     } catch (err) {
-      // The optimistic rollback restores the rows; merge the deleted IDs back
-      // so the failed delete can be retried without discarding rows the user
-      // selected while the request was in flight.
       setSelectedIds((current) => new Set([...current, ...ids]));
       setDeleteError(err instanceof Error ? err.message : "Could not delete the selected SOPs.");
     } finally {
@@ -1170,7 +1148,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
       setPendingCell((current) => (current === key ? null : current));
     }
   }
-
 
   return (
     <div>
@@ -1324,7 +1301,6 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
                   const detailsHref = `/sops/${sop._id}`;
                   const prefetchDetails = () => router.prefetch(detailsHref);
                   const openDetails = () => {
-                    // Seed the drawer preview so it paints before the detail query resolves.
                     seedDetailPreview(`sop:${activeCompanyId}:${active?.membership._id}`, sop._id, sop);
                     router.push(detailsHref);
                   };
@@ -1578,8 +1554,6 @@ export function SopDetail({ id }: { id: string }) {
   }, [optimisticSop, serverSop]);
 
   if (serverSopResult.status === "error") return <SopDetailNotFound onBack={() => router.push("/sops")} />;
-  // While the detail query resolves, paint from the seeded list-row preview.
-  // The preview carries no body — the procedure section shows a placeholder.
   const previewSop = serverSop ? undefined : getDetailPreview<SopRow>(`sop:${activeCompanyId}:${active?.membership._id}`, id);
   if (!serverSop && !previewSop) return <SopDetailSkeleton />;
   const baseSop = serverSop ?? previewSop;

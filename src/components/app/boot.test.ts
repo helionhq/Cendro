@@ -159,19 +159,17 @@ test("mocked adapter policy retries terminal failure and invalidates on session 
     });
     expect(clerkState.calls).toEqual([{ template: "convex", skipCache: false }]);
 
-    // No page reload or new Clerk event: the terminal Convex auth failure must
-    // schedule a new handshake so this tab recovers when the service returns.
     clerkState.token = "valid-token";
     await act(async () => { vi.advanceTimersByTime(5_000); });
     expect(clerkState.calls).toHaveLength(2);
     await act(async () => { vi.advanceTimersByTime(60_000); });
-    expect(clerkState.calls).toHaveLength(2); // No needless resets after success.
+    expect(clerkState.calls).toHaveLength(2);
 
     clerkState.sessionId = "session-b";
     await act(async () => {
       root.render(React.createElement(ConvexClerkAuthProvider, { client: {} as any }));
     });
-    expect(clerkState.calls).toHaveLength(3); // Same signed-in boolean, different principal.
+    expect(clerkState.calls).toHaveLength(3);
   } finally {
     await act(async () => { root.unmount(); });
     vi.useRealTimers();
@@ -194,8 +192,6 @@ test("mocked adapter policy resets backoff after recovery", async () => {
     clerkState.token = "valid-token";
     await act(async () => { vi.advanceTimersByTime(10_000); });
 
-    // An org change reauthenticates with the same session, and this separate
-    // failure must use the initial delay, not the earlier episode's backoff.
     clerkState.token = null;
     clerkState.orgId = "org-2";
     await act(async () => {

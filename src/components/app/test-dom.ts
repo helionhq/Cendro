@@ -1,4 +1,3 @@
-// Minimal React DOM host for the Edge Vitest environment; no browser or network.
 class MockNode {}
 class MockElement extends MockNode {}
 class MockHTMLElement extends MockElement {}
@@ -72,7 +71,6 @@ export function createMockElement(tag = "div"): any {
 const mockDoc: any = new MockNode();
 mockDoc.nodeType = 9;
 mockDoc.createElement = createMockElement;
-// React resolves non-HTML namespaces (svg) through createElementNS.
 mockDoc.createElementNS = (_ns: string, tag: string) => createMockElement(tag);
 mockDoc.createTextNode = (text: string) => {
   const node: any = new MockNode();

@@ -167,8 +167,6 @@ export const overview = query({
     }
     const roleDocs = roleResult.rows;
     roleDocs.sort((a, b) => a.name.localeCompare(b.name));
-    // Inside the (companyId, "pending") range the index orders by targetMembershipId,
-    // so targeted invites would surface first; re-sort to keep newest-first.
     invitationResult.rows.sort((a, b) => b.createdAt - a.createdAt || b._creationTime - a._creationTime);
     const truncated = {
       branches: branchResult.isTruncated,
@@ -178,7 +176,6 @@ export const overview = query({
       userDetails: userDetailsTruncated,
     };
     const isTruncated = Object.values(truncated).some(Boolean);
-    // Reported even after they lose access, so settings can show and clear them.
     const preferredAdminMembership = company.preferredAdminMembershipId ? await ctx.db.get(company.preferredAdminMembershipId) : null;
     const preferredAdminUser = preferredAdminMembership?.companyId === company._id ? await ctx.db.get(preferredAdminMembership.userId) : null;
     const preferredAdmin = preferredAdminMembership && preferredAdminUser
@@ -303,8 +300,6 @@ export const setUserActive = mutation({
       }
       await assertRoleManagerRemains(ctx, args.companyId, { activeChanges: new Map([[args.membershipId, false]]) });
       await clearUserManagementRows(ctx, args.membershipId);
-      // Targeted pending invitations are queried per membership: scanning the
-      // company's first N pending rows could miss invites aimed at this member.
       const pendingTargeted = await ctx.db
         .query("invitations")
         .withIndex("by_companyId_and_status_and_targetMembershipId", (q) => q.eq("companyId", args.companyId).eq("status", "pending").eq("targetMembershipId", args.membershipId))
@@ -345,7 +340,6 @@ export const removeUsers = mutation({
   handler: async (ctx, args) => {
     const { user, capabilities: actorCaps } = await requireCapability(ctx, args.companyId, "company:manage_users");
     const membershipIds = unique(args.membershipIds);
-    // Targets often share a role, so resolve each role doc at most once.
     const roleCapsCache = new Map<string, Promise<Set<Capability>>>();
     const targetCapsList = await Promise.all(
       membershipIds.map(async (membershipId) => {
@@ -359,8 +353,6 @@ export const removeUsers = mutation({
       }
     }
     await assertRoleManagerRemains(ctx, args.companyId, { activeChanges: new Map(membershipIds.map((membershipId) => [membershipId, false])) });
-    // Targeted pending invitations are queried per membership: scanning the
-    // company's first N pending rows could miss invites aimed at a target.
     const pendingLists = await Promise.all(
       membershipIds.map((membershipId) =>
         ctx.db

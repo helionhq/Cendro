@@ -617,8 +617,6 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
     }
   });
   const sessions = useQuery(api.aiChat.listSessions, { companyId });
-  // Reuse a stored session as soon as the (already subscribed) session list
-  // confirms it exists — no mutation round trip before history loads.
   const storedSessionId = resolvedSession?.companyId === companyId ? null : readStoredAiSession(companyId);
   const sessionId = resolvedSession?.companyId === companyId
     ? resolvedSession.sessionId
@@ -678,7 +676,6 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
     };
   }, [menuOpen]);
 
-
   useEffect(() => {
     let cancelled = false;
     const stored = readStoredAiSession(companyId);
@@ -692,8 +689,6 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
     };
   }, [companyId, getOrCreate]);
 
-  // Only the latest message goes over the wire; the server rebuilds history
-  // from Convex, so earlier attachment data URLs are not re-uploaded per send.
   const transport = useMemo(() => new DefaultChatTransport({
     api: "/api/ai/chat",
     body: { companyId, sessionId },

@@ -218,7 +218,6 @@ describe("AI agent Convex boundaries", () => {
     const { t, companyId } = await seed();
     const sessionId = await t.withIdentity(identity("admin")).mutation(api.aiChat.createSession, { companyId });
 
-    // Calling appendMessage with role "assistant" fails at validator level
     await expect(
       t.withIdentity(identity("admin")).mutation(api.aiChat.appendMessage, {
         companyId,
@@ -233,7 +232,6 @@ describe("AI agent Convex boundaries", () => {
     const { t, companyId } = await seed();
     const sessionId = await t.withIdentity(identity("employee")).mutation(api.aiChat.createSession, { companyId });
 
-    // Remove ai:use from the Employee role
     await t.run(async (ctx) => {
       const now = Date.now();
       await ctx.db.insert("roles", {
@@ -279,7 +277,6 @@ describe("AI agent Convex boundaries", () => {
     });
     const validSignature = await signAiPersistencePayload(secret, payload);
 
-    // Rejects invalid signature
     await expect(
       t.withIdentity(identity("admin")).mutation(api.aiChat.persistServerMessage, {
         companyId,
@@ -292,7 +289,6 @@ describe("AI agent Convex boundaries", () => {
       })
     ).rejects.toThrow("Invalid persistence signature.");
 
-    // Rejects expired timestamp (> 5 min)
     const expiredTimestamp = timestamp - 10 * 60 * 1000;
     const expiredPayload = createAiPersistencePayload({
       companyId,
@@ -315,7 +311,6 @@ describe("AI agent Convex boundaries", () => {
       })
     ).rejects.toThrow("Persistence request expired.");
 
-    // Successfully persists with valid signature
     const msgId = await t.withIdentity(identity("admin")).mutation(api.aiChat.persistServerMessage, {
       companyId,
       sessionId,
@@ -327,7 +322,6 @@ describe("AI agent Convex boundaries", () => {
     });
     expect(msgId).toBeDefined();
 
-    // Rejects replay of the same requestId
     await expect(
       t.withIdentity(identity("admin")).mutation(api.aiChat.persistServerMessage, {
         companyId,
@@ -340,7 +334,6 @@ describe("AI agent Convex boundaries", () => {
       })
     ).rejects.toThrow("Replay detected: request ID already used.");
 
-    // Message appears in listMessages
     const messages = await t.withIdentity(identity("admin")).query(api.aiChat.listMessages, { companyId, sessionId });
     expect(messages.some((m) => m.content === content && m.role === "assistant")).toBe(true);
   });
@@ -374,12 +367,10 @@ describe("AI agent Convex boundaries", () => {
     const sessionId = await t.withIdentity(identity("employee")).mutation(api.aiChat.createSession, { companyId });
     await t.withIdentity(identity("employee")).mutation(api.aiChat.appendMessage, { companyId, sessionId, role: "user", content: "Hello AI" });
 
-    // Both getSession and listMessages work before revocation
     await expect(t.withIdentity(identity("employee")).query(api.aiChat.getSession, { companyId, sessionId })).resolves.toMatchObject({ _id: sessionId });
     const msgsBefore = await t.withIdentity(identity("employee")).query(api.aiChat.listMessages, { companyId, sessionId });
     expect(msgsBefore).toHaveLength(1);
 
-    // Revoke ai:use by removing it from the Employee role
     await t.run(async (ctx) => {
       const now = Date.now();
       await ctx.db.insert("roles", {
@@ -391,11 +382,9 @@ describe("AI agent Convex boundaries", () => {
       });
     });
 
-    // listSessions returns empty array
     const sessions = await t.withIdentity(identity("employee")).query(api.aiChat.listSessions, { companyId });
     expect(sessions).toEqual([]);
 
-    // getSession and listMessages now reject with permission error
     await expect(
       t.withIdentity(identity("employee")).query(api.aiChat.getSession, { companyId, sessionId })
     ).rejects.toThrow("You do not have permission to use AI.");

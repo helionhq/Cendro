@@ -64,7 +64,6 @@ type StoredAlertKind = "unlogged_movement" | "off_route" | "trip_overdue";
 const ALERT_SEVERITY: Record<StoredAlertKind, "critical" | "warning"> = {
   unlogged_movement: "warning",
   off_route: "warning",
-  // A car that has not come back after 12 hours is the most urgent event.
   trip_overdue: "critical",
 };
 
@@ -87,11 +86,6 @@ function vehicleNameOf(vehicle: Doc<"fleetVehicles"> | null) {
   return vehicle?.displayName?.trim() || vehicle?.registrationNumber || "Vehicle";
 }
 
-/**
- * Create or refresh a stored event. Re-runs find the same `dedupeKey`; an
- * already-resolved alert is never reopened or rewritten, because the review
- * decision is the user's record of what happened.
- */
 async function upsertStoredAlert(
   ctx: MutationCtx,
   args: {
@@ -131,9 +125,6 @@ async function upsertStoredAlert(
     ) {
       patch.distanceMeters = args.distanceMeters;
     }
-    // Off-route location/summary must describe the farthest point ever seen.
-    // A later reconcile with a smaller (or equal) deviation must not move the
-    // alert to a nearer point or rewrite its distance summary.
     const advancesOffRoute =
       args.kind !== "off_route" ||
       (args.maxDeviationMeters !== undefined &&
@@ -215,7 +206,6 @@ function trackerTripEndObservations(
       lat: trip.endLat,
       lng: trip.endLng,
       ...(trip.endLandmark ? { label: trip.endLandmark } : {}),
-      // A GetTrips segment ends when the ignition went off.
       parked: true,
     });
   }
@@ -300,19 +290,6 @@ function trackerStartPoint(
   return { lat: start.startLat, lng: start.startLng };
 }
 
-/**
- * Derive arrival, automatic return and off-route facts for one logged trip
- * from a bounded observation set. Both the stored-data reconcile and the live
- * sync path call this helper so they can never diverge.
- *
- * - Observations outside [departedAt, returnedAt ?? now] are ignored.
- * - Deviation is measured over observations at or before the arrival (or all
- *   bounded observations when arrival is unknown), so a detour followed by an
- *   arrival is still flagged.
- * - `allowAutoReturn: false` processes a trip that is already returned: facts
- *   are filled in but the trip is never closed again.
- * - Auto-return requires a parked observation strictly after arrival.
- */
 async function applyTripObservations(ctx: MutationCtx, options: TripFactOptions) {
   const { trip, now } = options;
   if (trip.placeId === undefined) return;
@@ -325,10 +302,6 @@ async function applyTripObservations(ctx: MutationCtx, options: TripFactOptions)
     .sort((a, b) => a.at - b.at);
 
   let arrivedAt = trip.arrivedAt;
-  // A trip logged while the vehicle is already inside its destination (for
-  // example, choosing the base it is parked in) has not departed toward it.
-  // Ignore in-radius readings until the vehicle is seen outside the
-  // destination, so the trip neither arrives nor auto-returns while parked.
   const startsInsideDestination =
     options.startPoint !== null &&
     isInsideRadius(options.startPoint, destination, destination.radiusMeters);
@@ -378,9 +351,6 @@ async function applyTripObservations(ctx: MutationCtx, options: TripFactOptions)
     }
   }
 
-  // A trip that began inside its destination has no base→destination
-  // corridor; measuring deviation from any other base would raise a false
-  // off-route alert once the vehicle leaves.
   if (startsInsideDestination) return;
 
   let basePlaceId = trip.basePlaceId;
@@ -410,8 +380,6 @@ async function applyTripObservations(ctx: MutationCtx, options: TripFactOptions)
   );
   if (!deviation) return;
   const maxDeviationMeters = Math.round(deviation.maxDeviationMeters);
-  // The first observation can legitimately be 0 m from the corridor; only a
-  // missing value compares below it.
   if ((trip.maxDeviationMeters ?? Number.NEGATIVE_INFINITY) < maxDeviationMeters) {
     trip.maxDeviationMeters = maxDeviationMeters;
     await ctx.db.patch(trip._id, { maxDeviationMeters, updatedAt: now });
@@ -434,11 +402,6 @@ async function applyTripObservations(ctx: MutationCtx, options: TripFactOptions)
   }
 }
 
-/**
- * Re-derive one vehicle's tracker-trip matches, arrival, auto-return, actual
- * distance, off-route alert and unlogged-movement alerts from stored data.
- * Called after ingestion and (by schedule) after trip records change.
- */
 async function reconcileVehicleState(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -511,9 +474,6 @@ async function reconcileVehicleState(
     });
   }
 
-  // A trip returned before any observation sampled the destination still gets
-  // its arrival/deviation facts filled in. It stays returned: auto-return is
-  // disabled and observations are bounded by returnedAt inside the helper.
   const returnedFactTrips = loggedTrips
     .filter(
       (trip) =>
@@ -538,13 +498,10 @@ async function reconcileVehicleState(
     });
   }
 
-  // Actual distance for trips that overlap the ingested window.
   const distanceTrips = loggedTrips.filter(
     (trip) => trip.status === "open" || trip.departedAt >= now - INGEST_LOOKBACK_MS,
   );
   for (const trip of distanceTrips) {
-    // The loaded tracker segments start at now - 48 h. Recomputing an older
-    // trip would shrink or clear a distance derived from a larger window.
     if (trip.departedAt < now - INGEST_LOOKBACK_MS) continue;
     const end = trip.returnedAt ?? now;
     const actual = sumOverlappingDistance(trackerTrips, trip.departedAt, end);
@@ -554,9 +511,6 @@ async function reconcileVehicleState(
     }
   }
 
-  // Unlogged movement ("outing") alerts. This scan includes resolved alerts:
-  // an outing already reviewed must not be raised again when a late segment
-  // changes its first trip or when the old first segment ages out.
   const vehicleAlerts = await ctx.db
     .query("fleetAlerts")
     .withIndex("by_vehicleId_and_occurredAt", (q) => q.eq("vehicleId", vehicleId))
@@ -584,12 +538,8 @@ async function reconcileVehicleState(
     )
     .sort((a, b) => a.startedAt - b.startedAt);
 
-  // An outing alert is a live condition: a trip logged after the alert was
-  // raised (start, backdated edit, or the pre-departure buffer) can cover the
-  // whole movement. Resolve those instead of leaving a false review item.
   for (const alert of vehicleAlerts) {
     if (alert.kind !== "unlogged_movement" || alert.status === "resolved") continue;
-    // Older outings may have segments outside the loaded tracker window.
     if (alert.occurredAt < now - INGEST_LOOKBACK_MS) continue;
     const alertEnd = alert.endedAt ?? alert.occurredAt;
     const stillUncovered = uncovered.some(
@@ -622,7 +572,6 @@ async function reconcileVehicleState(
         alert.occurredAt <= last.endedAt + UNLOGGED_GROUP_GAP_MS,
     );
     if (overlapping) {
-      // A reviewed outing is a closed decision: extend only open alerts.
       if (overlapping.status === "open") {
         const patch: Partial<Doc<"fleetAlerts">> = { updatedAt: now };
         if (first.startedAt < overlapping.occurredAt) {
@@ -660,10 +609,6 @@ async function reconcileVehicleState(
     });
   }
 }
-
-// ---------------------------------------------------------------------------
-// Ingestion
-// ---------------------------------------------------------------------------
 
 export const listVehiclesForIngest = internalQuery({
   args: { companyId: v.id("companies") },
@@ -713,8 +658,6 @@ export const applyTrackerTripIngest = internalMutation({
     history: v.optional(v.array(trackerHistoryPointValidator)),
   },
   handler: async (ctx, args) => {
-    // A key replaced or disconnected while the fetch was in flight must not
-    // write trips read with the old account, exactly like applyTrackerSync.
     const connection = await ctx.db
       .query("fleetTrackerConnections")
       .withIndex("by_company", (q) => q.eq("companyId", args.companyId))
@@ -732,8 +675,6 @@ export const applyTrackerTripIngest = internalMutation({
       throw new ConvexError("Vehicle not found.");
     }
 
-    // Newest first keeps the most recent trips when a window overflows the
-    // per-vehicle cap; insert in chronological order for a stable review.
     const byStart = new Map<number, TrackerTrip>();
     for (const trip of [...args.trips].sort((a, b) => b.startedAt - a.startedAt)) {
       if (trip.registrationNumber !== vehicle.registrationNumber) continue;
@@ -808,7 +749,6 @@ export const applyTrackerTripIngest = internalMutation({
   },
 });
 
-/** Reconcile a vehicle from already-stored data (scheduled after trip edits). */
 export const reconcileVehicle = internalMutation({
   args: {
     companyId: v.id("companies"),
@@ -858,13 +798,10 @@ async function ingestCompanyTrackerTrips(
         )
       ).trips;
     } catch {
-      // One vehicle's tracker failure must not block the rest of the fleet.
       failed += 1;
       continue;
     }
 
-    // History sharpens arrival time and off-route distance for trips that are
-    // still open. It is optional and bounded in both window and count.
     let history: TrackerHistoryPoint[] | undefined;
     if (vehicle.openTrip?.placeId && historyFetches < MAX_HISTORY_FETCHES_PER_RUN) {
       historyFetches += 1;
@@ -907,7 +844,6 @@ async function ingestCompanyTrackerTrips(
   return { vehicles: data.vehicles.length, failed, ingested };
 }
 
-/** Cron entry point: page every tracker connection and ingest its fleet. */
 export const ingestTrackerTrips = internalAction({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (
@@ -945,14 +881,6 @@ export const ingestTrackerTrips = internalAction({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Live reconciliation
-// ---------------------------------------------------------------------------
-
-/**
- * Apply the current tracker snapshot to open trips: arrival, automatic return,
- * and off-route deviation. Called by the sync action after vehicle rows land.
- */
 export const reconcileLivePositions = internalMutation({
   args: { companyId: v.id("companies"), now: v.number() },
   handler: async (ctx, args) => {
@@ -979,9 +907,6 @@ export const reconcileLivePositions = internalMutation({
         allowAutoReturn: true,
       });
 
-      // A live automatic return is the one path where the trip transitions
-      // during this mutation. Tracker-trip distance may not exist yet; only
-      // overwrite the stored value when the local window actually found some.
       if (
         wasOpen &&
         trip.status === "returned" &&
@@ -1007,10 +932,6 @@ export const reconcileLivePositions = internalMutation({
   },
 });
 
-/**
- * Global overdue scan. Runs even when a company's tracker is disconnected or
- * failing, because the trip record itself is authoritative.
- */
 export const checkOverdueTrips = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
@@ -1057,10 +978,6 @@ export const checkOverdueTrips = internalMutation({
     return { created };
   },
 });
-
-// ---------------------------------------------------------------------------
-// Alerts feed and actions
-// ---------------------------------------------------------------------------
 
 export type AlertFeedStatus = "open" | "resolved" | "all";
 
@@ -1190,8 +1107,6 @@ export async function buildAlertsFeed(
       vehicleId: alert.vehicleId,
       vehicleName,
       tripId: null,
-      // A due-soon service alert carries its future due date; group and sort
-      // it by the moment it became actionable instead.
       occurredAt: alert.at === null ? null : Math.min(alert.at, now),
       endedAt: null,
       status: "open" as const,
@@ -1319,8 +1234,6 @@ export const logUnloggedAlertAsTrip = mutation({
       resolutionNote: args.notes?.trim() || "Logged as a trip.",
       updatedAt: now,
     });
-    // Match the new trip against stored tracker segments and refresh any
-    // remaining outing alerts for this vehicle.
     await ctx.scheduler.runAfter(0, internal.fleetMonitoring.reconcileVehicle, {
       companyId: args.companyId,
       vehicleId: alert.vehicleId,
@@ -1365,5 +1278,4 @@ export const setVehicleTripLogging = mutation({
     return null;
   },
 });
-
 

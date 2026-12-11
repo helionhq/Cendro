@@ -39,8 +39,6 @@ export function TaskCellPopover({
   const measure = useCallback(() => {
     const bounds = triggerRef.current?.getBoundingClientRect();
     if (!bounds) return;
-    // A popover with preferredWidth renders wider than its trigger; the left
-    // clamp must use that same width so right-edge cells can't overflow.
     const width = Math.min(Math.max(bounds.width + 28, preferredWidth ?? 220), window.innerWidth - 16);
     const left = Math.min(Math.max(8, bounds.left - 14), Math.max(8, window.innerWidth - width - 8));
     setRect({ top: bounds.top, bottom: bounds.bottom, left, width });
@@ -62,11 +60,6 @@ export function TaskCellPopover({
     };
   }, [measure, onOpenChange, open]);
 
-  // The panel is position:fixed, so nothing clips it except the viewport. Keep
-  // every item reachable: if it would extend past the bottom edge, slide it up
-  // (or open above the trigger when there is no header) inside the viewport,
-  // then clamp into the margins. Runs before paint and on later resizes so
-  // async option lists can't push it back off-screen.
   useLayoutEffect(() => {
     if (!open || !rect) return;
     const panel = panelRef.current;

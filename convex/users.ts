@@ -15,7 +15,6 @@ function nameFields(firstName: string, secondName: string) {
   return second ? { firstName, secondName: second } : { firstName };
 }
 
-// Stored names win over the identity's, because people rename themselves in Cendro.
 function syncedNames(existing: Doc<"appUsers"> | null, identity: UserIdentity, email: string) {
   return nameFields(
     trimmed(existing?.firstName) || (existing ? email : trimmed(identity.givenName) || trimmed(identity.name) || email),

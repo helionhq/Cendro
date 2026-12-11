@@ -14,7 +14,6 @@ describe("task authorization hardening", () => {
   test("Employee cannot delete assigned JD or one-time task", async () => {
     const f = await createAuthzFixture();
 
-    // Admin creates JD task assigned to employee 1
     const jdTaskId = await f.asUser("adminA").mutation(api.tasks.createJd, {
       companyId: f.companyA,
       title: "Clean Kitchen",
@@ -22,7 +21,6 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.employee1M],
     });
 
-    // Admin creates One-time task assigned to employee 1
     const oneTimeTaskId = await f.asUser("adminA").mutation(api.tasks.createOneTime, {
       companyId: f.companyA,
       title: "File taxes",
@@ -31,7 +29,6 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.employee1M],
     });
 
-    // Employee 1 can update note
     await expect(
       f.asUser("employeeA1").mutation(api.tasks.updateJdFields, {
         companyId: f.companyA,
@@ -40,7 +37,6 @@ describe("task authorization hardening", () => {
       })
     ).resolves.toBeNull();
 
-    // Employee 1 CANNOT delete JD task
     await expect(
       f.asUser("employeeA1").mutation(api.tasks.deleteJd, {
         companyId: f.companyA,
@@ -48,7 +44,6 @@ describe("task authorization hardening", () => {
       })
     ).rejects.toThrow("You do not have access to delete this task.");
 
-    // Employee 1 CANNOT delete one-time task
     await expect(
       f.asUser("employeeA1").mutation(api.tasks.deleteOneTime, {
         companyId: f.companyA,
@@ -74,12 +69,10 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.adminBM],
     });
 
-    // Generate a mock storage ID by storing a blob in Convex storage
     const storageId = await f.t.run(async (ctx) => {
       return await ctx.storage.store(new Blob(["test-attachment-content"], { type: "text/plain" }));
     });
 
-    // Company A attaches the file
     await expect(
       f.asUser("adminA").mutation(api.tasks.addAttachment, {
         companyId: f.companyA,
@@ -92,7 +85,6 @@ describe("task authorization hardening", () => {
       })
     ).resolves.toBeDefined();
 
-    // Company A attaching the SAME storageId again -> rejected!
     await expect(
       f.asUser("adminA").mutation(api.tasks.addAttachment, {
         companyId: f.companyA,
@@ -105,7 +97,6 @@ describe("task authorization hardening", () => {
       })
     ).rejects.toThrow("This file is already attached.");
 
-    // Company B trying to attach the SAME storageId -> rejected!
     await expect(
       f.asUser("adminB").mutation(api.tasks.addAttachment, {
         companyId: f.companyB,
@@ -132,7 +123,6 @@ describe("task authorization hardening", () => {
     const storageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["reserved"], { type: "text/plain" })));
     await f.asUser("adminA").mutation(api.tasks.bindUploadClaim, { companyId: f.companyA, claimId, storageId });
 
-    // Without its claim, the blob is reserved for that upload not this one.
     await expect(
       f.asUser("adminA").mutation(api.tasks.addAttachment, {
         companyId: f.companyA,
@@ -145,7 +135,6 @@ describe("task authorization hardening", () => {
       })
     ).rejects.toThrow("This file is already attached.");
 
-    // The claim's own flow still attaches and consumes it.
     await f.asUser("adminA").mutation(api.tasks.addAttachment, {
       companyId: f.companyA,
       taskType: "jd",
@@ -165,7 +154,6 @@ describe("task authorization hardening", () => {
     const { claimId } = await f.asUser("adminA").mutation(api.tasks.generateAttachmentUploadUrl, { companyId: f.companyA });
     const storageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["orphan"], { type: "text/plain" })));
 
-    // A claim is only usable by the member it was issued to, in its company.
     await expect(
       f.asUser("adminB").mutation(api.tasks.bindUploadClaim, { companyId: f.companyB, claimId, storageId })
     ).rejects.toThrow("Upload claim not found.");
@@ -173,7 +161,6 @@ describe("task authorization hardening", () => {
       f.asUser("adminB").mutation(api.tasks.deleteOrphanedUpload, { companyId: f.companyB, claimId })
     ).rejects.toThrow("Upload claim not found.");
 
-    // The owner binds the uploaded blob; rebinding to another blob is refused.
     await expect(
       f.asUser("adminA").mutation(api.tasks.bindUploadClaim, { companyId: f.companyA, claimId, storageId })
     ).resolves.toBeNull();
@@ -181,7 +168,6 @@ describe("task authorization hardening", () => {
     await expect(
       f.asUser("adminA").mutation(api.tasks.bindUploadClaim, { companyId: f.companyA, claimId, storageId: otherStorageId })
     ).rejects.toThrow("Upload claim is already bound.");
-    // Cleanup deletes the bound unreferenced blob and consumes the claim.
     await expect(
       f.asUser("adminA").mutation(api.tasks.deleteOrphanedUpload, { companyId: f.companyA, claimId })
     ).resolves.toBeNull();
@@ -193,8 +179,6 @@ describe("task authorization hardening", () => {
   test("Orphan cleanup deletes only the claim's bound blob and never a referenced one", async () => {
     const f = await createAuthzFixture();
 
-    // An unbound claim names no blob; cleanup must not trust a caller-supplied
-    // storageId, so the blob survives (the client never learned it).
     const { claimId } = await f.asUser("adminA").mutation(api.tasks.generateAttachmentUploadUrl, { companyId: f.companyA });
     const storageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["late-bind"], { type: "text/plain" })));
 
@@ -204,8 +188,6 @@ describe("task authorization hardening", () => {
     expect(await f.t.run(async (ctx) => ctx.db.get(claimId))).toBeNull();
     expect(await f.t.run(async (ctx) => ctx.db.system.get("_storage", storageId))).not.toBeNull();
 
-    // A blob already recorded as an attachment is never reclaimed, even when
-    // a bound claim names it.
     const jdTaskId = await f.asUser("adminA").mutation(api.tasks.createJd, {
       companyId: f.companyA,
       title: "Attach target",
@@ -248,7 +230,6 @@ describe("task authorization hardening", () => {
       return await ctx.storage.store(new Blob(["admin-file"], { type: "text/plain" }));
     });
 
-    // Employee 1 adds an attachment
     const emp1AttachmentId = await f.asUser("employeeA1").mutation(api.tasks.addAttachment, {
       companyId: f.companyA,
       taskType: "one_time",
@@ -259,7 +240,6 @@ describe("task authorization hardening", () => {
       size: 9,
     });
 
-    // Admin adds an attachment
     const adminAttachmentId = await f.asUser("adminA").mutation(api.tasks.addAttachment, {
       companyId: f.companyA,
       taskType: "one_time",
@@ -270,7 +250,6 @@ describe("task authorization hardening", () => {
       size: 10,
     });
 
-    // Employee 1 CANNOT delete their OWN attachment by default (disabled for Employee by default)
     await expect(
       f.asUser("employeeA1").mutation(api.tasks.deleteAttachment, {
         companyId: f.companyA,
@@ -278,7 +257,6 @@ describe("task authorization hardening", () => {
       })
     ).rejects.toThrow("You do not have access to delete this attachment.");
 
-    // With tasks:attachment:delete:own added to the Employee role, Employee 1 can delete their own attachment
     await f.setRoleCapabilities(f.companyA, "Employee", [...defaultRoleCapabilities.Employee, "tasks:attachment:delete:own"]);
 
     await expect(
@@ -288,7 +266,6 @@ describe("task authorization hardening", () => {
       })
     ).resolves.toBeNull();
 
-    // Employee 1 CANNOT delete Admin's attachment (needs delete:any moderation)
     await expect(
       f.asUser("employeeA1").mutation(api.tasks.deleteAttachment, {
         companyId: f.companyA,
@@ -296,7 +273,6 @@ describe("task authorization hardening", () => {
       })
     ).rejects.toThrow("You do not have access to moderate attachments.");
 
-    // Manager (manages employee 1 and can update this task) CAN delete Admin's attachment because Manager has delete:any
     await expect(
       f.asUser("managerA").mutation(api.tasks.deleteAttachment, {
         companyId: f.companyA,
@@ -308,7 +284,6 @@ describe("task authorization hardening", () => {
   test("Export requires export capability and redacts unmanaged co-assignees", async () => {
     const f = await createAuthzFixture();
 
-    // Task co-assigned to Employee 1 (managed by Manager) and Employee 2 (NOT managed by Manager)
     await f.asUser("adminA").mutation(api.tasks.createJd, {
       companyId: f.companyA,
       title: "Shared Project",
@@ -316,7 +291,6 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.employee1M, f.employee2M],
     });
 
-    // Employee without export capability cannot export
     await expect(
       f.asUser("employeeA1").query(api.tasks.exportRows, {
         companyId: f.companyA,
@@ -325,14 +299,12 @@ describe("task authorization hardening", () => {
       })
     ).rejects.toThrow("You do not have access to do that.");
 
-    // Manager has export capability
     const exportResult = await f.asUser("managerA").query(api.tasks.exportRows, {
       companyId: f.companyA,
       kind: "jd",
       paginationOpts: { cursor: null, numItems: 50 },
     });
     expect(exportResult.page.length).toBe(1);
-    // Employee 2 should be redacted from the exported assigneeEmails!
     const row = exportResult.page[0];
     expect(row.assigneeEmails).toContain("employeea1@example.com");
     expect(row.assigneeEmails).not.toContain("employeea2@example.com");
@@ -355,7 +327,6 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.employee1M],
     });
 
-    // Employee view on JD task
     const empJdDetail = await f.asUser("employeeA1").query(api.tasks.getJd, {
       companyId: f.companyA,
       taskId: jdTaskId,
@@ -371,7 +342,6 @@ describe("task authorization hardening", () => {
     expect(empJdRow?.canUpdate).toBe(true);
     expect(empJdRow?.canDelete).toBe(false);
 
-    // Employee view on One-time task
     const empOneTimeDetail = await f.asUser("employeeA1").query(api.tasks.getOneTime, {
       companyId: f.companyA,
       taskId: oneTimeTaskId,
@@ -387,7 +357,6 @@ describe("task authorization hardening", () => {
     expect(empOneTimeRow?.canUpdate).toBe(true);
     expect(empOneTimeRow?.canDelete).toBe(false);
 
-    // Admin view on JD task
     const adminJdDetail = await f.asUser("adminA").query(api.tasks.getJd, {
       companyId: f.companyA,
       taskId: jdTaskId,
@@ -407,8 +376,6 @@ describe("task authorization hardening", () => {
   test("shared tasks filter assignees through caller's permitted scope in list and detail queries", async () => {
     const f = await createAuthzFixture();
 
-    // In Company A: managerA manages employee1M, but does NOT manage employee2M.
-    // Create shared JD and One-time tasks assigned to both employee1M and employee2M.
     const jdTaskId = await f.asUser("adminA").mutation(api.tasks.createJd, {
       companyId: f.companyA,
       title: "Shared Kitchen Duty",
@@ -424,8 +391,6 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.employee1M, f.employee2M],
     });
 
-    // 1. Manager view: manager manages employee1M, so has row-level visibility,
-    // but employee2M is outside manager's scope.
     const managerJdDetail = await f.asUser("managerA").query(api.tasks.getJd, {
       companyId: f.companyA,
       taskId: jdTaskId,
@@ -462,7 +427,6 @@ describe("task authorization hardening", () => {
     expect(managerOneTimeRow?.assignees[0].membership._id).toBe(f.employee1M);
     expect(managerOneTimeRow?.assignees.some((a) => a.membership._id === f.employee2M)).toBe(false);
 
-    // 2. Admin view: admin has view:any capability, sees both assignees
     const adminJdDetail = await f.asUser("adminA").query(api.tasks.getJd, {
       companyId: f.companyA,
       taskId: jdTaskId,
@@ -475,7 +439,6 @@ describe("task authorization hardening", () => {
     });
     expect(adminOneTimeDetail.task.assignees).toHaveLength(2);
 
-    // 3. Employee 1 view: sees self, does not see employee 2
     const emp1JdDetail = await f.asUser("employeeA1").query(api.tasks.getJd, {
       companyId: f.companyA,
       taskId: jdTaskId,
@@ -483,7 +446,6 @@ describe("task authorization hardening", () => {
     expect(emp1JdDetail.task.assignees).toHaveLength(1);
     expect(emp1JdDetail.task.assignees[0].membership._id).toBe(f.employee1M);
 
-    // 4. Employee 2 view: sees self, does not see employee 1
     const emp2JdDetail = await f.asUser("employeeA2").query(api.tasks.getJd, {
       companyId: f.companyA,
       taskId: jdTaskId,
@@ -507,7 +469,6 @@ describe("task authorization hardening", () => {
       const fields = { companyId: f.companyA, title: "Reschedule task", priority: "medium" as const, assigneeMembershipIds: [f.employee1M] };
       const taskId = await admin.mutation(api.tasks.createOneTime, { ...fields, dueDate: futureDueDate });
       await employee.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId, status });
-      // Move the deadline into the past, then edit again to persist the overdue flag.
       await editor.mutation(update, { ...fields, taskId, dueDate: pastDueDate });
       await editor.mutation(api.tasks.updateOneTimeFields, { companyId: f.companyA, taskId, notes: "Still overdue" });
       const overdue = await admin.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
@@ -536,7 +497,6 @@ describe("task authorization hardening", () => {
       const taskId = await admin.mutation(api.tasks.createOneTime, { ...fields, dueDate: futureDueDate });
       await admin.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId, status });
       const before = await admin.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
-      // Completed tasks stay completed even if their new deadline is in the past.
       const dueDate = status === "completed" ? Date.now() - 86_400_000 : futureDueDate + 86_400_000;
       await admin.mutation(update, { ...fields, taskId, dueDate });
       const after = await admin.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
@@ -562,7 +522,6 @@ describe("task authorization hardening", () => {
       assigneeMembershipIds: [f.employee1M],
     });
 
-    // Strip every task update capability from the Employee role.
     await f.setRoleCapabilities(f.companyA, "Employee", [
       "tasks:jd:view:self",
       "tasks:one_time:view:self",
@@ -590,7 +549,6 @@ describe("task authorization hardening", () => {
       priority: "medium",
       assigneeMembershipIds: [f.employee1M],
     });
-    // Legacy row with no assignees: the assignee grant must not leak to it.
     const unassignedTaskId = await f.t.run(async (ctx) =>
       ctx.db.insert("oneTimeTasks", {
         companyId: f.companyA,
@@ -605,17 +563,14 @@ describe("task authorization hardening", () => {
       })
     );
 
-    // Employee 2 has update:self but is not an assignee on any of these.
     const other = f.asUser("employeeA2");
     await expect(other.mutation(api.tasks.updateJdStatus, { companyId: f.companyA, taskId: jdTaskId, status: "in_progress" })).rejects.toThrow("You cannot update this task.");
     await expect(other.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: oneTimeTaskId, status: "completed" })).rejects.toThrow("You cannot update this task.");
     await expect(other.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeTaskId })).rejects.toThrow("You cannot update this task.");
     await expect(other.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: unassignedTaskId, status: "completed" })).rejects.toThrow("You cannot update this task.");
 
-    // Update-permission holders keep working on tasks they do not own.
     await expect(f.asUser("adminA").mutation(api.tasks.updateJdStatus, { companyId: f.companyA, taskId: jdTaskId, status: "completed" })).resolves.toBeNull();
     await expect(f.asUser("adminA").mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: unassignedTaskId, status: "completed" })).resolves.toBeNull();
   });
 });
-
 

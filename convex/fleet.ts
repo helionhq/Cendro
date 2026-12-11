@@ -107,8 +107,6 @@ function validateDate(value: number, label: string) {
   return value;
 }
 
-// Stored-script vectors such as SVG are intentionally excluded: photo links
-// open the stored blob directly in a new tab.
 const ALLOWED_PHOTO_CONTENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -132,11 +130,6 @@ function validatePhotoMetadata(metadata: { contentType?: string; size?: number }
   return { contentType, size: metadata.size ?? 0 };
 }
 
-/**
- * Validates the single-use upload claim for a required or replacement photo and
- * returns the flattened fields stored on the entry. The claim is consumed by
- * the caller after the entry is written.
- */
 async function validatePhotoClaim(
   ctx: MutationCtx,
   args: {
@@ -318,8 +311,6 @@ export async function buildFuelInsights(
   now: number,
 ) {
   const windows = fleetMonthWindows(now, timeZone);
-  // History cannot be inferred from the window below, so read the true
-  // earliest fill with one indexed lookup for the fleet and one per vehicle.
   const earliestFleetFill = await ctx.db
     .query("fleetFuelEntries")
     .withIndex("by_companyId_and_filledAt", (q) => q.eq("companyId", companyId))
@@ -360,8 +351,6 @@ export async function buildFuelInsights(
     amount: number;
   }[] = [];
   const byVehicleSpend = [];
-  // Current-month efficiency: distance since the previous fill-up divided by
-  // the litres bought at each fill-up inside the month.
   let currentMonthKm = 0;
   let currentMonthLitres = 0;
 
@@ -376,9 +365,6 @@ export async function buildFuelInsights(
       .first();
     const vehicleHasThreeMonthsHistory =
       earliestVehicleFill !== null && earliestVehicleFill.filledAt <= windows.threeMonthsAgoStart;
-    // The spend window starts three months back; the last six earlier fills
-    // supply the five prior efficiencies needed to judge the first in-window
-    // fill-up. Bounded and indexed per vehicle.
     const precedingFills = await ctx.db
       .query("fleetFuelEntries")
       .withIndex("by_vehicleId_and_filledAt", (q) =>
@@ -606,10 +592,6 @@ export async function buildDerivedAlerts(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Tracker connection
-// ---------------------------------------------------------------------------
-
 export const getConnection = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
@@ -619,7 +601,6 @@ export const getConnection = query({
       .withIndex("by_company", (q) => q.eq("companyId", args.companyId))
       .unique();
     const vehicles = await loadCompanyVehicles(ctx, args.companyId);
-    // Deliberately enumerated: the secret key must never cross this boundary.
     return {
       connected: Boolean(connection),
       keyHint: connection?.keyHint ?? null,
@@ -648,7 +629,6 @@ export const connect = action({
     try {
       vehicles = (await fetchTrackerVehicles(secretKey)).vehicles;
     } catch (error) {
-      // A rejected or unreachable key saves nothing and never echoes the key.
       throw new ConvexError(trackerSafeMessage(error));
     }
 
@@ -698,8 +678,6 @@ export const syncNow = action({
   }> => {
     await ctx.runQuery(internal.fleetAuth.requireView, { companyId: args.companyId });
     const now = Date.now();
-    // Reserve the attempt atomically before the fetch so failures and
-    // concurrent taps also observe the cooldown.
     const reservation: {
       reserved: boolean;
       reason: "not_connected" | "cooldown" | null;
@@ -739,10 +717,6 @@ export const syncNow = action({
     };
   },
 });
-
-// ---------------------------------------------------------------------------
-// Vehicles
-// ---------------------------------------------------------------------------
 
 export const listVehicles = query({
   args: { companyId: v.id("companies"), now: v.number() },
@@ -945,10 +919,6 @@ export const setServiceInterval = mutation({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Drivers
-// ---------------------------------------------------------------------------
-
 export const listDrivers = query({
   args: { companyId: v.id("companies"), includeInactive: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
@@ -1051,16 +1021,11 @@ export const deleteDriver = mutation({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Trips
-// ---------------------------------------------------------------------------
-
 export const startTrip = action({
   args: {
     companyId: v.id("companies"),
     vehicleId: v.id("fleetVehicles"),
     driverId: v.id("fleetDrivers"),
-    // Required unless `placeId` supplies the display label from the place.
     destination: v.optional(v.string()),
     placeId: v.optional(v.id("fleetPlaces")),
     notes: v.optional(v.string()),
@@ -1071,8 +1036,6 @@ export const startTrip = action({
     args,
   ): Promise<{ tripId: Id<"fleetTrips">; startOdometerMeters: number | null }> => {
     await ctx.runQuery(internal.fleetAuth.requireLog, { companyId: args.companyId });
-    // A fresh reading improves the start odometer, but trip logging must never
-    // be blocked by the tracker or the office network.
     try {
       await fetchAndApplyCompanyVehicles(ctx, args.companyId);
     } catch {
@@ -1185,7 +1148,6 @@ export const listTrips = query({
   args: {
     companyId: v.id("companies"),
     vehicleId: v.optional(v.id("fleetVehicles")),
-    // URL-backed period filters page server-side; 0 means "no cutoff".
     since: v.optional(v.number()),
     paginationOpts: paginationOptsValidator,
   },
@@ -1298,7 +1260,6 @@ export const updateTrip = mutation({
     };
     if (args.placeId !== undefined) {
       if (args.placeId === null) {
-        // "Other" trips keep their free-text label and get no route checks.
         patch.placeId = undefined;
         patch.basePlaceId = undefined;
         patch.arrivedAt = undefined;
@@ -1308,14 +1269,11 @@ export const updateTrip = mutation({
         if (!place || place.companyId !== args.companyId) throw new ConvexError("Place not found.");
         if (place.archived) throw new ConvexError("This place is archived.");
         patch.placeId = place._id;
-        // A new destination invalidates the old corridor and arrival.
         if (place._id !== trip.placeId) {
           patch.basePlaceId = undefined;
           patch.arrivedAt = undefined;
           patch.maxDeviationMeters = undefined;
         }
-        // Keep the old label when the place did not change: a rename must not
-        // rewrite a trip's historical destination snapshot.
         if (args.destination === undefined && place._id !== trip.placeId) {
           patch.destination = place.name;
         }
@@ -1327,8 +1285,6 @@ export const updateTrip = mutation({
       patch.destination = destination;
     }
     if (args.departedAt !== undefined && args.departedAt !== trip.departedAt) {
-      // The old start observation and every derived fact belong to the old
-      // departure time; reconcile derives them again.
       patch.startLat = undefined;
       patch.startLng = undefined;
       patch.basePlaceId = undefined;
@@ -1346,8 +1302,6 @@ export const updateTrip = mutation({
       patch.endOdometerMeters =
         validateOdometer(args.endOdometerMeters, "End odometer") ?? undefined;
     } else if (trip.status === "returned" && nextStatus === "open") {
-      // Reopening a trip makes the old end reading and detected arrival
-      // meaningless; the next reconcile derives them again.
       patch.endOdometerMeters = undefined;
       patch.arrivedAt = undefined;
       patch.autoReturned = undefined;
@@ -1362,8 +1316,6 @@ export const updateTrip = mutation({
         nextReturnedAt ?? Date.now(),
       );
     }
-    // Re-derive tracker-trip coverage and any resulting alerts. Scheduling
-    // keeps the edit transaction small; internal reconcile needs no auth.
     await ctx.scheduler.runAfter(0, internal.fleetMonitoring.reconcileVehicle, {
       companyId: args.companyId,
       vehicleId: nextVehicleId,
@@ -1389,17 +1341,11 @@ export const deleteTrip = mutation({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Fuel
-// ---------------------------------------------------------------------------
-
 export const createFuelEntry = mutation({
   args: {
     companyId: v.id("companies"),
     vehicleId: v.id("fleetVehicles"),
     driverId: v.optional(v.id("fleetDrivers")),
-    // Omit for "now"; the server uses its own clock. Do not round a client time
-    // down, or a fresh tracker reading can look newer than the event.
     filledAt: v.optional(v.number()),
     litres: v.number(),
     amount: v.number(),
@@ -1419,8 +1365,6 @@ export const createFuelEntry = mutation({
     }
     validateMoney(args.amount, "Amount");
     const explicitOdometer = validateOdometer(args.odometerMeters, "Odometer");
-    // Borrow the tracker reading only when no newer reading could include
-    // driving after the fill-up. Fuel always needs an odometer for km/L.
     const readingUsable =
       vehicle.odometerMeters !== undefined &&
       vehicle.recordedAt !== undefined &&
@@ -1457,8 +1401,6 @@ export const createFuelEntry = mutation({
 });
 
 async function fuelMetricsForEntry(ctx: QueryCtx, entry: Doc<"fleetFuelEntries">) {
-  // Equal filledAt values are ordered by _creationTime, so fetch the same
-  // timestamp's entries too and keep only those strictly earlier in that order.
   const candidates = await ctx.db
     .query("fleetFuelEntries")
     .withIndex("by_vehicleId_and_filledAt", (q) =>
@@ -1642,15 +1584,10 @@ export const deleteFuelEntry = mutation({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Service
-// ---------------------------------------------------------------------------
-
 export const createServiceEntry = mutation({
   args: {
     companyId: v.id("companies"),
     vehicleId: v.id("fleetVehicles"),
-    // Omit for "now"; the server uses its own clock.
     servicedAt: v.optional(v.number()),
     odometerMeters: v.optional(v.number()),
     description: v.string(),
@@ -1670,8 +1607,6 @@ export const createServiceEntry = mutation({
     }
     if (args.cost !== undefined) validateMoney(args.cost, "Cost");
     const explicitOdometer = validateOdometer(args.odometerMeters, "Odometer");
-    // Only borrow the tracker reading when it predates the service; otherwise
-    // leave the odometer unset for the user to correct.
     const readingUsable =
       vehicle.odometerMeters !== undefined &&
       vehicle.recordedAt !== undefined &&
@@ -1856,10 +1791,6 @@ export const deleteServiceEntry = mutation({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Uploads
-// ---------------------------------------------------------------------------
-
 export const generateUploadUrl = mutation({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
@@ -1873,11 +1804,6 @@ export const generateUploadUrl = mutation({
   },
 });
 
-/**
- * Binds the blob produced by the upload POST to its claim. The claim is bound
- * even when validation fails so the orphan sweep can reclaim the blob; callers
- * must check `ok` and may call `discardUpload` immediately.
- */
 export const bindUploadClaim = mutation({
   args: {
     companyId: v.id("companies"),
@@ -1899,15 +1825,11 @@ export const bindUploadClaim = mutation({
       (await isStorageBlobContentReferenced(ctx, args.storageId)) ||
       (await isStorageBlobClaimed(ctx, args.storageId, { fleetClaimId: claim._id }));
     if (owned) {
-      // Bind the claim so the sweep has a cleanup handle, but never delete a
-      // blob another feature owns.
       if (claim.storageId === undefined) {
         await ctx.db.patch(claim._id, { storageId: args.storageId });
       }
       return { ok: false, error: "This photo is already attached." };
     }
-    // A claim may only own a blob uploaded after it was issued. A predated
-    // blob belongs to an earlier upload, so it must not be bound.
     if (storagePredatesClaim(metadata, claim.createdAt)) {
       throw new ConvexError("This upload predates its claim. Upload the photo again.");
     }
@@ -1941,10 +1863,6 @@ export const discardUpload = mutation({
     return null;
   },
 });
-
-// ---------------------------------------------------------------------------
-// Derived views
-// ---------------------------------------------------------------------------
 
 export const maintenanceStatus = query({
   args: { companyId: v.id("companies"), now: v.number() },

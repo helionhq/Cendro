@@ -37,7 +37,6 @@ const draftValidator = v.object({
   rawAssigneeText: v.string(),
   assigneeEmails: v.array(v.string()),
   status: v.union(statusValidator, v.null()),
-  // Optional on the wire so clients running the pre-column bundle still validate; missing reads as null everywhere below.
   isActive: v.optional(v.union(v.boolean(), v.null())),
   evidenceRequired: v.optional(v.union(v.boolean(), v.null())),
   confirmationRequired: v.optional(v.union(v.boolean(), v.null())),
@@ -53,20 +52,8 @@ const reviewedRowValidator = v.object({
 });
 
 const MAX_PREVIEW_ROWS = 500;
-// An import commits in a single mutation so the whole file is one atomic
-// transaction: a failure mid-import can never leave partially imported tasks.
 const MAX_COMMIT_ROWS = MAX_PREVIEW_ROWS;
-// Preview records bind a commit to the exact file the server validated. They
-// are consumed by the committing mutation; abandoned ones expire with the
-// sweepExpiredTaskImportPreviews cron after this TTL.
 const PREVIEW_TTL_MS = 24 * 60 * 60 * 1000;
-// A JD update runs three index lookups per elapsed cycle to catch up missed
-// records (completion, missed record, pending confirmation request), plus a
-// few fixed reads per committed row (reference lookup, counter sync, the
-// post-catch-up task read, the current-cycle completion check). The
-// whole import is one transaction under Convex's index-read limit, so the
-// estimated total is bounded up front: a file past this fails cleanly instead
-// of hitting the limit mid-write. Splitting the file stays the escape hatch.
 const FIXED_LOOKUPS_PER_ROW = 4;
 const MAX_COMMIT_LOOKUPS = 3500;
 
@@ -235,9 +222,6 @@ async function buildImportAuth(
 
       if (candidate && candidate.active) {
         companyMemberEmails.add(email);
-        // A confirmer need not be assignable, but resolves through the same
-        // email → active-membership lookup so unknown and inactive emails
-        // behave consistently across assignees and confirmers.
         const activeCurrent = activeMembershipIdsByEmail.get(email) ?? [];
         if (!activeCurrent.includes(candidate._id)) {
           activeMembershipIdsByEmail.set(email, [...activeCurrent, candidate._id]);
@@ -314,9 +298,6 @@ function validateDraftValues(row: Draft, kind: TaskKind) {
   return errors;
 }
 
-// The import auth object precomputes the managed scope as a hint; lifecycle
-// checks fall back to per-target verification so a stale or partial set can
-// never over-permit.
 function lifecycleScopeAuth(auth: ImportAuth): TaskVisibilityAuth {
   return { caps: auth.caps, getManagedScope: async () => ({ ids: auth.scoped, complete: false }) };
 }
@@ -371,8 +352,6 @@ function resolveAssignees(auth: ImportAuth, draft: Draft, selected: Id<"companyM
 
 async function resolveConfirmer(ctx: Ctx, companyId: Id<"companies">, auth: ImportAuth, draft: Draft, existing: Task | null): Promise<{ membershipId?: Id<"companyMemberships">; error: string | null }> {
   const email = draft.confirmerEmail?.trim() ?? "";
-  // The cross-field rules are reported by validateDraftValues; this resolves
-  // the membership once those pass.
   if (draft.confirmationRequired !== true || !email) return { error: null };
   let normalized: string;
   try {
@@ -383,8 +362,6 @@ async function resolveConfirmer(ctx: Ctx, companyId: Id<"companies">, auth: Impo
   const matches = auth.activeMembershipIdsByEmail.get(normalized) ?? [];
   if (matches.length === 0) return { error: `Confirmer "${email}" is not an active member of this company.` };
   if (matches.length > 1) return { error: `Confirmer "${email}" matches more than one member.` };
-  // Keeping the current confirmer is not a new appointment: a confirmer who
-  // later lost the capability must not block an unrelated import row.
   if (existing?.confirmerMembershipId === matches[0]) return { membershipId: matches[0], error: null };
   try {
     await assertConfirmerInCompany(ctx, companyId, matches[0]);
@@ -395,10 +372,6 @@ async function resolveConfirmer(ctx: Ctx, companyId: Id<"companies">, auth: Impo
   return { membershipId: matches[0], error: null };
 }
 
-/**
- * The same confirmer-change rules as a task edit, surfaced as a row error so
- * the preview blocks before the commit writes anything.
- */
 async function confirmerChangeError(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -419,8 +392,6 @@ async function confirmerChangeError(
   return null;
 }
 
-// Preview is a mutation so it can stage the server-side file record that a
-// later commit is bound to. It writes only taskImportPreviews rows.
 export const previewTaskImport = mutation({
   args: { companyId: v.id("companies"), kind: kindValidator, drafts: v.array(draftValidator) },
   handler: async (ctx, args) => {
@@ -489,8 +460,6 @@ export const previewTaskImport = mutation({
       if (operation === "create" && args.kind === "one_time" && !draft.priority) errors.push("Priority is required for new one-time tasks.");
       if (args.kind === "jd" && task && draft.recurrence && draft.recurrence !== (task as Doc<"jdTasks">).recurrence) warnings.push("Changing recurrence resets the active JD cycle and status.");
       if (args.kind === "jd" && (operation === "update" || operation === "create")) {
-        // Authorize the lifecycle change against the post-import assignees so a
-        // combined reassign + lifecycle row cannot slip out of a managed scope.
         const lifecycle = await checkJdLifecycleChange(ctx, args.companyId, auth, draft, task ? { ...(task as Doc<"jdTasks">), assigneeMembershipIds: assignees.membershipIds } : null);
         if (lifecycle.error) errors.push(lifecycle.error);
         else if (lifecycle.change === "pause") warnings.push(task ? "This task will be made inactive." : "This task will be created inactive.");
@@ -499,9 +468,6 @@ export const previewTaskImport = mutation({
       if (args.kind === "one_time" && draft.dueDate !== null && draft.dueDate < Date.now() && (!task || task.status !== "completed")) warnings.push("This task will be overdue immediately.");
       rows.push({ rowKey: draft.rowKey, sourceSheet: draft.sourceSheet, sourceRow: draft.sourceRow, operation: errors.length > 0 ? "blocked" : operation, reference: reference ?? null, draft, current: task ? editableSnapshot(task, args.kind) : null, proposedAssigneeMembershipIds: assignees.membershipIds, proposedConfirmerMembershipId: confirmer.membershipId ?? null, unresolvedAssigneeHints: assignees.hints, errors, warnings, include: errors.length === 0 });
     }
-    // Stage the whole-file record a commit must match: commits that omit rows,
-    // alter drafts, or arrive from older clients without a previewId are
-    // rejected before they write anything.
     const previewId = await ctx.db.insert("taskImportPreviews", {
       companyId: args.companyId,
       actorMembershipId: membership._id,
@@ -577,9 +543,6 @@ export const commitTaskImportBatch = mutation({
       return existingReceipt.result;
     }
     if (args.rows.some((row) => row.draft.source !== args.source || row.draft.kind !== args.kind)) fail("Import source or task kind changed. Re-preview and try again.");
-    // All-or-nothing: the commit must present exactly the file the preview
-    // validated, so an omitted or altered row can never produce a partial
-    // import. Every reviewed row must also be included.
     const preview = await ctx.db.get(args.previewId);
     if (!preview || preview.companyId !== args.companyId || preview.actorMembershipId !== membership._id || preview.kind !== args.kind) fail("Import preview is not available. Preview the file again.");
     if (preview.rowCount !== args.rows.length || preview.fingerprint !== (await fingerprintRows(args.rows.map((row) => row.draft)))) fail("Import rows do not match the previewed file. Preview the file again.");
@@ -590,8 +553,6 @@ export const commitTaskImportBatch = mutation({
     if (new Set(references).size !== references.length) fail("Import batch contains duplicate task references.");
     const priorReceipts = await ctx.db.query("taskImportBatches").withIndex("by_companyId_and_importKey_and_batchKey", (q) => q.eq("companyId", args.companyId).eq("importKey", args.importKey)).take(2);
     if (priorReceipts.some((receipt) => receipt.actorMembershipId !== membership._id || receipt.kind !== args.kind || receipt.source !== args.source)) fail("Import key is not available.");
-    // A committed import already wrote its receipt; the same-batchKey retry was
-    // replayed above, so any other batch under this key is a spent import.
     if (priorReceipts.length > 0) fail("This import was already committed. Preview the file again to retry.");
     const { emails, membershipIds } = extractAssigneeTargets(
       args.rows.map((row) => row.draft),
@@ -601,9 +562,6 @@ export const commitTaskImportBatch = mutation({
     const calendar = await loadWorkCalendar(ctx, args.companyId);
     const prepared = [];
     for (const row of args.rows) prepared.push(await validateCommitRow(ctx, args.companyId, args.kind, auth, row));
-    // Estimate the transaction's read work without reads: elapsed occurrence
-    // counts are pure calendar math and the rest scales with the row count.
-    // Reject before any write when the file needs more than a transaction holds.
     const estimateNow = Date.now();
     let estimatedLookups = 0;
     for (const item of prepared) {
@@ -665,12 +623,9 @@ export const commitTaskImportBatch = mutation({
             else nextTask.confirmerMembershipId = nextConfirmer;
           }
           if (nextCycleStart !== undefined) {
-            // Inactivating alone preserves even an in-cycle completion stamp;
-            // a combined frequency + inactive row must not lose it to the reset.
             if (item.lifecycleChange === "pause" && rolled.status === "completed" && rolled.statusCycleStart !== undefined) {
               await preserveJdCompletionStamp(ctx, rolled, rolled.statusCycleStart + 1, company.timeZone ?? defaultTimeZone, calendar);
             }
-            // Preserve the old grid's work without completing the reset cycle.
             await retireJdHistoryAtCycle(ctx, task._id, nextCycleStart, now);
             nextTask.cycleStartedAt = nextCycleStart;
             nextTask.status = "due";
@@ -762,7 +717,6 @@ export const sweepExpiredTaskImportPreviews = internalMutation({
     const cutoff = Date.now() - PREVIEW_TTL_MS;
     const page = await ctx.db.query("taskImportPreviews").order("asc").paginate({ numItems: 200, cursor: args.cursor ?? null });
     for (const preview of page.page) {
-      // Rows scan in creation order — a fresh preview means the rest are fresh.
       if (preview.createdAt >= cutoff) return null;
       await ctx.db.delete(preview._id);
     }

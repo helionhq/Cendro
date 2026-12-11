@@ -3,7 +3,7 @@
 import { Download, WifiOff, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
-// The beforeinstallprompt event is not part of the TS DOM lib.
+// beforeinstallprompt is Chromium-only and missing from the TS DOM lib.
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
@@ -11,8 +11,6 @@ type BeforeInstallPromptEvent = Event & {
 
 const INSTALL_DISMISS_KEY = "cendro.install-dismissed";
 
-// Storage can be unavailable (private browsing); the install UI must never
-// take down the workspace over a persisted dismissal.
 function installDismissed(): boolean {
   try {
     return localStorage.getItem(INSTALL_DISMISS_KEY) === "1";
@@ -21,10 +19,7 @@ function installDismissed(): boolean {
   }
 }
 
-// The install card is a mobile-only affordance. Chromium is the only engine
-// that fires beforeinstallprompt and its userAgentData.mobile flag is the
-// usual signal — but Android tablets can report mobile:false, so a mobile UA
-// token still counts even when the hint is false or absent.
+// Android tablets can report userAgentData.mobile false, so a mobile UA token still counts.
 export function isMobileUserAgent(userAgent: string, uaDataMobile?: boolean): boolean {
   if (uaDataMobile === true) return true;
   return /android|iphone|ipod|mobile/i.test(userAgent);
@@ -38,7 +33,6 @@ function isMobile() {
 function isIosSafari() {
   const ua = navigator.userAgent;
   const isIos = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  // iOS Safari does not fire beforeinstallprompt; other iOS browsers share its engine.
   return isIos && !(navigator as Navigator & { standalone?: boolean }).standalone;
 }
 
@@ -66,10 +60,7 @@ export function PwaAgent() {
   useEffect(() => {
     if (installDismissed() || isStandalone()) return;
     const onBeforeInstall = (event: Event) => {
-      // Desktop Chromium fires beforeinstallprompt too: leave its built-in
-      // affordance alone and only offer our card on mobile. Re-check
-      // standalone at event time — the display-mode can lag mount in a
-      // freshly installed PWA window.
+      // display-mode can lag mount in a freshly installed PWA window, so re-check standalone here.
       if (!isMobile() || isStandalone()) return;
       event.preventDefault();
       setInstallEvent(event as BeforeInstallPromptEvent);
@@ -80,7 +71,7 @@ export function PwaAgent() {
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onInstalled);
-    // iOS never fires beforeinstallprompt; offer the manual share-menu route once.
+    // iOS never fires beforeinstallprompt; offer the manual share-menu route instead.
     if (isIosSafari()) setInstallHint("ios");
     return () => {
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
@@ -88,9 +79,6 @@ export function PwaAgent() {
     };
   }, []);
 
-  // Register the service worker and keep checking for updates. A new worker
-  // waits until every Cendro tab closes, then activates on the next open —
-  // updates land on a natural reload or relaunch, never a forced one.
   useEffect(() => {
     if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
 

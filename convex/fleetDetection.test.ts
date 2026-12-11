@@ -14,12 +14,10 @@ const MINUTE = 60_000;
 
 describe("fleet geometry", () => {
   test("haversine matches one degree of latitude", () => {
-    // One degree of latitude is ~111.2 km on a 6,371 km sphere.
     expect(haversineMeters({ lat: 0, lng: 0 }, { lat: 1, lng: 0 })).toBeCloseTo(111_195, -2);
   });
 
   test("point-to-segment distance is perpendicular inside the segment", () => {
-    // 0.01 degrees of latitude north of a segment running along longitude.
     const distance = pointToSegmentDistanceMeters(
       { lat: 0.01, lng: 0.01 },
       { lat: 0, lng: 0 },
@@ -75,7 +73,6 @@ describe("tracker trip coverage and grouping", () => {
     const logged = [{ departedAt: 1_000, returnedAt: 2_000 }];
     expect(isTrackerTripCovered({ startedAt: 1_100, endedAt: 1_900 }, logged, 5_000, 200)).toBe(true);
     expect(isTrackerTripCovered({ startedAt: 100, endedAt: 1_900 }, logged, 5_000, 200)).toBe(false);
-    // Open trips run through `now`: 2,400 is within now (2,500) + buffer.
     const open = [{ departedAt: 1_000, returnedAt: null }];
     expect(isTrackerTripCovered({ startedAt: 2_000, endedAt: 2_400 }, open, 2_500, 200)).toBe(true);
   });

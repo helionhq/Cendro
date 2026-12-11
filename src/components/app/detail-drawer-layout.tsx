@@ -7,8 +7,6 @@ import { cn } from "@/lib/utils";
 
 const WIDE_VIEWPORT_QUERY = "(min-width: 1024px)";
 
-// The list column is only hidden below the lg breakpoint, so a detail view on a
-// narrow viewport never mounts the list's subscriptions.
 function useWideViewport() {
   return useSyncExternalStore(
     (onChange) => {

@@ -13,7 +13,6 @@ async function requirePlatformAdmin(ctx: { auth: Auth }) {
   return identity!;
 }
 
-
 const MAX_ADMIN_COMPANIES = 500;
 
 export const adminDashboard = query({

@@ -20,7 +20,6 @@ export function useFleetAccess() {
     canView: Boolean(active?.capabilities.includes("fleet:view")),
     canLog: Boolean(active?.capabilities.includes("fleet:log")),
     canManage: Boolean(active?.capabilities.includes("fleet:manage")),
-    // Mirrors the backend fallback; the company is Lahore-based (UTC+5, no DST).
     timeZone: active?.company.timeZone ?? "Etc/GMT-5",
   };
 }
@@ -53,7 +52,6 @@ export function FleetTabs({ active }: { active: FleetTabKey }) {
     args: activeCompanyId && canView ? { companyId: activeCompanyId, now, status: "open" } : "skip",
   });
   const alertCount = feed.status === "success" ? feed.data.openCount : 0;
-  // Avoid a flash of "Alerts 0" before the first subscription result.
   const showCount = feed.status === "success" && alertCount > 0;
 
   return (
@@ -120,8 +118,6 @@ export function FleetPage({
   children: React.ReactNode;
 }) {
   const { canView } = useFleetAccess();
-  // Each tab is its own route, so moving focus to the new heading on mount is
-  // how a screen reader learns that the page changed.
   useEffect(() => {
     document.querySelector<HTMLHeadingElement>(".page-title")?.focus();
   }, [activeTab, title]);
@@ -148,7 +144,6 @@ export function FleetPage({
   );
 }
 
-/** Settings and vehicle pages: no tab row, just the back link and content. */
 export function FleetStandalonePage({
   title,
   description,

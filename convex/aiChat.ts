@@ -119,7 +119,6 @@ export const listMessages = query({
   handler: async (ctx, args) => {
     await assertSession(ctx, args.companyId, args.sessionId);
     const newestMessages = await ctx.db.query("aiChatMessages").withIndex("by_session", (q) => q.eq("sessionId", args.sessionId)).order("desc").take(MESSAGE_HISTORY_LIMIT);
-    // Fetch the newest bounded window, then return it chronologically for display.
     return newestMessages.sort((a, b) => a.createdAt - b.createdAt);
   },
 });

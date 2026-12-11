@@ -13,7 +13,6 @@ import { nextReference } from "./references";
 import { scanUntil } from "./queryLimits";
 import { paletteSearchInput, searchPaletteRows } from "./searchText";
 
-
 async function assertTargets(ctx: any, companyId: Id<"companies">, args: { branchIds: Id<"branches">[]; departmentIds: Id<"departments">[]; userMembershipIds: Id<"companyMemberships">[] }) {
   for (const branchId of args.branchIds) { const branch = await ctx.db.get(branchId); if (!branch || branch.companyId !== companyId) throw new ConvexError("Branch not found."); }
   for (const departmentId of args.departmentIds) { const department = await ctx.db.get(departmentId); if (!department || department.companyId !== companyId) throw new ConvexError("Department not found."); }
@@ -29,9 +28,6 @@ async function getManagedScopeTargets(ctx: MutationCtx | QueryCtx, companyId: Id
     ctx.db.query("managerDepartmentScopes").withIndex("by_managerMembershipId_and_departmentId", (q) => q.eq("managerMembershipId", membership._id)).take(500),
   ]);
   const branchIds = new Set<Id<"branches">>(managedBranches.map((row) => row.branchId));
-  // Assignment-derived branches must join branchIds before the department
-  // queries run — departments are loaded per branch, so a branch added later
-  // would contribute no departments.
   const assignmentLists = await Promise.all([...userIds].map((userId) => ctx.db.query("userBranchAssignments").withIndex("by_membershipId_and_branchId", (q) => q.eq("membershipId", userId)).take(500)));
   for (const assignments of assignmentLists) {
     for (const assignment of assignments) branchIds.add(assignment.branchId);
@@ -170,8 +166,6 @@ async function withScopes(ctx: QueryCtx, sop: Doc<"sops">, membership: Doc<"comp
   return { ...sop, branchIds, departmentIds, userMembershipIds, scopeTargetName, scopeTargetUser, canUpdate, canDelete };
 }
 
-// Full content is deliberately excluded from list rows: the list only needs it
-// for search, which the server-side search_content index now handles.
 const { content: _sopContentField, ...sopOrderingSopFields } = schema.tables.sops.validator.fields;
 const sopOrderingRowValidator = v.object({
   _id: v.id("sops"),
@@ -191,8 +185,6 @@ const sopOrderingRowValidator = v.object({
   filterBranchIds: v.array(v.id("branches")),
 });
 
-// The list sorts and orders SOPs in the browser, so it reads every authorized SOP through
-// bounded pages and filters locally instead of letting the server drop rows it never saw.
 export const listOrderingRows = query({
   args: { companyId: v.id("companies"), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(sopOrderingRowValidator),
@@ -227,7 +219,6 @@ export const listOrderingRows = query({
       }
       return {
         ...row,
-        // The self capability is checked here because visibleSopForSelf alone does not enforce it.
         matchesMyView: caps.has("sops:view:self") && myViewFlags[index],
         filterBranchIds,
       };
@@ -236,16 +227,9 @@ export const listOrderingRows = query({
   },
 });
 
-/**
- * Server-side content search over the sops search index, so the browser list no
- * longer needs every SOP's full content to answer a body-text query.
- */
 const CONTENT_SEARCH_TARGET = 100;
 const CONTENT_SEARCH_SCAN_BUDGET = 500;
 
-// Full-text hits arrive ranked by the index before any visibility filtering,
-// so keep paging until enough *visible* matches collect or the scan budget
-// ends — a first page of inaccessible hits must not hide real matches.
 async function visibleContentMatches(
   ctx: MutationCtx | QueryCtx,
   companyId: Id<"companies">,
@@ -280,7 +264,6 @@ export const contentSearchIds = query({
   },
 });
 
-// Only indexed title matches or the requested reference range are considered.
 export const search = query({
   args: { companyId: v.id("companies"), query: v.string() },
   returns: v.object({
@@ -346,7 +329,6 @@ function assertSopListOrderInput(orderedIds: Id<"sops">[]) {
   }
 }
 
-// Concurrently created SOPs are appended by restoration, so the vector only has to be accessible.
 async function validateSopListOrder(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -645,10 +627,6 @@ export const removeBulk = mutation({
   },
 });
 
-// Agent SOP search uses the FTS index for content and a bounded substring scan
-// for title/reference (which FTS cannot express). Both paths stop at best-effort
-// targets rather than throwing, so a large workspace still returns its
-// reachable matches instead of failing on the filtered-scan ceiling.
 const AI_SOP_TITLE_TARGET = 24;
 const AI_SOP_TITLE_SCAN_BUDGET = 500;
 const AI_SOP_CONTENT_TARGET = 24;

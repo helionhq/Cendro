@@ -11,24 +11,16 @@ import { nonEmpty } from "./validation";
 const dayMs = 86_400_000;
 const datePattern = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** Monday–Saturday; the default when no calendar document exists. */
 export const DEFAULT_WORKING_DAYS = [1, 2, 3, 4, 5, 6];
 const MAX_HOLIDAYS = 200;
 const MAX_HOLIDAY_SPAN_DAYS = 366;
-// Working-day scans only need to outlive the longest single holiday range
-// plus one week; the bound exists so pathological stored data degrades to
-// "no shift" instead of looping forever.
 const WORKING_DAY_SCAN_LIMIT = MAX_HOLIDAY_SPAN_DAYS + 14;
 
 export type HolidayRange = { startDate: string; endDate: string; recursYearly?: boolean };
 
 export type WorkCalendar = {
-  /** Weekday numbers that count as working days (0 = Sunday … 6 = Saturday). */
   workingDays: ReadonlySet<number>;
-  /** Merged, sorted one-time holiday ranges as UTC-indexed calendar dates. */
   holidayRanges: { start: number; end: number }[];
-  /** Repeating ranges as month*100+day (Dec 24 → 1224); a start past the end
-   *  wraps the year boundary (Dec 24 – Jan 6). */
   yearlyRanges: { startMonthDay: number; endMonthDay: number }[];
 };
 
@@ -41,7 +33,6 @@ function calendarDateString(dayIndex: number) {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
 
-/** UTC day index of a "YYYY-MM-DD" calendar date, or null when it isn't a real date. */
 export function parseCalendarDate(value: string): number | null {
   const match = datePattern.exec(value.trim());
   if (!match) return null;
@@ -66,13 +57,11 @@ function mergedRanges(ranges: { start: number; end: number }[]) {
   return merged;
 }
 
-/** Month-day of a UTC day index as month*100+day (Dec 24 → 1224). */
 function monthDayOf(dayIndex: number) {
   const date = new Date(dayIndex * dayMs);
   return (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
 }
 
-/** UTC day index of a month-day in `year`, clamping Feb 29 to Feb 28 off leap years. */
 function yearlyDayIndex(year: number, monthDay: number) {
   const month = Math.floor(monthDay / 100);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -81,14 +70,10 @@ function yearlyDayIndex(year: number, monthDay: number) {
 
 export function buildWorkCalendar(workingDays: readonly number[] | null | undefined, holidays: readonly HolidayRange[]): WorkCalendar {
   const valid = (workingDays ?? []).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
-  // An empty weekday list would make no day working, which breaks every shift
-  // lookup; fall back to the default instead of carrying a unusable calendar.
   const days = new Set(valid.length ? valid : DEFAULT_WORKING_DAYS);
   const parsed = holidays
     .map((holiday) => ({ start: parseCalendarDate(holiday.startDate), end: parseCalendarDate(holiday.endDate), yearly: holiday.recursYearly === true }))
     .filter((range): range is { start: number; end: number; yearly: boolean } => range.start !== null && range.end !== null);
-  // Repeating ranges keep their entered month-day order: a start after the
-  // end wraps the year boundary; one-time ranges normalize to start <= end.
   const yearlyRanges = parsed
     .filter((range) => range.yearly)
     .map((range) => ({ startMonthDay: monthDayOf(range.start), endMonthDay: monthDayOf(range.end) }));
@@ -112,18 +97,14 @@ function holidayRangeAt(calendar: WorkCalendar, dayIndex: number) {
 function yearlyRangeAt(calendar: WorkCalendar, dayIndex: number) {
   const year = new Date(dayIndex * dayMs).getUTCFullYear();
   return calendar.yearlyRanges.find((range) => {
-    // Compare materialized dates, not month-days, so a bound clamped off a
-    // leap year (Feb 29 → Feb 28) still covers the day it lands on.
     if (dayIndex >= yearlyDayIndex(year, range.startMonthDay)) {
       if (range.startMonthDay <= range.endMonthDay) return dayIndex <= yearlyDayIndex(year, range.endMonthDay);
-      return true; // wrapped range: the probe sits in the Dec–Jan head
+      return true;
     }
-    // Wrapped range tail (Jan 1 … clamped end of the same year).
     return range.startMonthDay > range.endMonthDay && dayIndex <= yearlyDayIndex(year, range.endMonthDay);
   }) ?? null;
 }
 
-/** UTC day index where the repeating range covering `dayIndex` ends. */
 function yearlyRangeEndIndex(range: { startMonthDay: number; endMonthDay: number }, dayIndex: number) {
   const year = new Date(dayIndex * dayMs).getUTCFullYear();
   const endYear = range.startMonthDay <= range.endMonthDay || monthDayOf(dayIndex) <= range.endMonthDay ? year : year + 1;
@@ -134,11 +115,8 @@ export function isWorkingDayIndex(calendar: WorkCalendar, dayIndex: number) {
   return calendar.workingDays.has(weekdayOf(dayIndex)) && holidayRangeAt(calendar, dayIndex) === null && yearlyRangeAt(calendar, dayIndex) === null;
 }
 
-/** First working day index strictly after `dayIndex`. */
 export function nextWorkingDayIndex(calendar: WorkCalendar, dayIndex: number) {
   let index = dayIndex + 1;
-  // Jumping past the merged range containing a probe keeps multi-year
-  // closures cheap; the cap only guards a non-working weekday set.
   for (let i = 0; i < WORKING_DAY_SCAN_LIMIT; i++) {
     if (!calendar.workingDays.has(weekdayOf(index))) { index += 1; continue; }
     const covering = holidayRangeAt(calendar, index);
@@ -150,16 +128,8 @@ export function nextWorkingDayIndex(calendar: WorkCalendar, dayIndex: number) {
   return index;
 }
 
-/**
- * Longest contiguous holiday span in days. Bounds how far a shifted deadline
- * can land past its grid end, which the analytics completion lookback needs.
- */
 export function maxHolidaySpanDays(calendar: WorkCalendar) {
   const spanSum = (ranges: { start: number; end: number }[]) => ranges.reduce((sum, range) => sum + (range.end - range.start + 1), 0);
-  // Materialize repeating ranges in a leap year (wrapping ones end in the
-  // next). One-time ranges can join yearly closures into a longer contiguous
-  // shutdown — and a year-long one can rejoin the same yearly range on its
-  // far side — so the bound counts every yearly span twice.
   const yearly = mergedRanges(calendar.yearlyRanges.map((range) => {
     const endYear = range.startMonthDay <= range.endMonthDay ? 2024 : 2025;
     return { start: yearlyDayIndex(2024, range.startMonthDay), end: yearlyDayIndex(endYear, range.endMonthDay) };
@@ -167,18 +137,10 @@ export function maxHolidaySpanDays(calendar: WorkCalendar) {
   return spanSum(calendar.holidayRanges) + 2 * spanSum(yearly);
 }
 
-/** Local calendar date a cycle's deadline instant falls on. */
 export function cycleDueDayIndex(cycleEnd: number, timeZone?: string | null) {
   return localDayIndexAt(cycleEnd - 1, timeZone);
 }
 
-/**
- * The instant a cycle occurrence is due, or null when the occurrence is
- * skipped entirely — daily and every-other-day occurrences whose due date is
- * a non-working day simply do not exist. For every other recurrence a
- * non-working due date moves the deadline to the end of the next working day;
- * the recurrence grid itself never moves.
- */
 export function occurrenceDeadline(calendar: WorkCalendar, recurrence: JdRecurrence, cycleEnd: number, timeZone?: string | null): number | null {
   const zone = timeZoneOrDefault(timeZone);
   const dueIndex = cycleDueDayIndex(cycleEnd, zone);
@@ -187,20 +149,8 @@ export function occurrenceDeadline(calendar: WorkCalendar, recurrence: JdRecurre
   return localDayBoundaryUtc(nextWorkingDayIndex(calendar, dueIndex) + 1, zone);
 }
 
-/**
- * The occurrence currently open for work. That is usually the grid cycle
- * containing `now`, with two adjustments: cycles whose shifted deadline is
- * still pending stay open until the deadline passes — a closure covering
- * several due dates can leave several pending at once, and work credits the
- * earliest open one — and daily/every-other-day cycles skip ahead past
- * non-working due dates, so completing on a skipped day counts toward the
- * next working occurrence.
- */
 export function effectiveCurrentJdCycle(calendar: WorkCalendar, recurrence: JdRecurrence, now = Date.now(), timeZone?: string | null) {
   const cycle = currentJdCycle(recurrence, now, timeZone);
-  // A cycle ends where the next begins, so the deadline of the occurrence
-  // ending at `start` decides whether that predecessor is still open. Skipped
-  // (null) and on-time (<= now) predecessors always yield to a later one.
   let start = cycle.start;
   for (let i = 0; i < WORKING_DAY_SCAN_LIMIT; i++) {
     const prevDeadline = occurrenceDeadline(calendar, recurrence, start, timeZone);
@@ -219,17 +169,7 @@ export function effectiveCurrentJdCycle(calendar: WorkCalendar, recurrence: JdRe
 
 export type JdOccurrence = { start: number; end: number; deadline: number };
 
-/**
- * Elapsed occurrences since the task's floor: grid cycles that ended by
- * `now`, minus skipped occurrences, minus occurrences whose shifted deadline
- * is still pending. `nextActiveAt` is the first grid start the caller no
- * longer needs to revisit — it stops at a pending shifted deadline so that
- * cycle is re-evaluated on the next run rather than silently dropped.
- */
 export function elapsedJdOccurrences(calendar: WorkCalendar, recurrence: JdRecurrence, activeAt: number, now = Date.now(), maxCycles = 200, timeZone?: string | null, throughStart?: number): { occurrences: JdOccurrence[]; nextActiveAt: number } {
-  // `throughStart` bounds the walk to cycles that started before it; callers
-  // replaying a past schedule pass the grid position where that schedule
-  // stopped so cycles it never covered are not re-evaluated.
   const currentStart = throughStart ?? currentJdCycle(recurrence, now, timeZone).start;
   let start = currentJdCycle(recurrence, activeAt, timeZone).start;
   const occurrences: JdOccurrence[] = [];
@@ -245,12 +185,6 @@ export function elapsedJdOccurrences(calendar: WorkCalendar, recurrence: JdRecur
   return { occurrences, nextActiveAt: start };
 }
 
-/**
- * Occurrences whose effective deadlines fall inside [rangeStart, rangeEnd],
- * walked back from the current cycle so a lagging `activeAt` can never push
- * recent deadlines past `maxCycles`. Stored deadlines are monotonic along the grid,
- * so the walk stops once a cycle's deadline precedes the range.
- */
 export function jdOccurrencesDueBetween(calendar: WorkCalendar, recurrence: JdRecurrence, activeAt: number, now: number, rangeStart: number, rangeEnd: number, maxCycles = 200, timeZone?: string | null): { occurrences: JdOccurrence[]; truncated: boolean } {
   const current = currentJdCycle(recurrence, now, timeZone);
   const floor = currentJdCycle(recurrence, activeAt, timeZone).start;
@@ -261,9 +195,6 @@ export function jdOccurrencesDueBetween(calendar: WorkCalendar, recurrence: JdRe
     const start = previousJdCycleStart(end, recurrence, timeZone);
     if (start < floor) break;
     const deadline = occurrenceDeadline(calendar, recurrence, end, timeZone);
-    // A skipped occurrence has no deadline; probe with its grid end, which is
-    // still monotonic — once it precedes the range, earlier cycles cannot
-    // reach back into it.
     if ((deadline ?? end) - 1 < rangeStart) break;
     if (deadline !== null && deadline - 1 <= rangeEnd) {
       if (occurrences.length >= maxCycles) {
@@ -331,8 +262,6 @@ export const addHoliday = mutation({
     const end = parseCalendarDate(args.endDate);
     if (start === null || end === null) throw new ConvexError("Holiday dates must be real calendar dates.");
     const recursYearly = args.recursYearly === true;
-    // Repeating ranges keep their entered order — a start after the end wraps
-    // the year boundary. One-time ranges normalize to chronological order.
     const first = recursYearly ? start : Math.min(start, end);
     const last = recursYearly ? end : Math.max(start, end);
     if (!recursYearly && last - first > MAX_HOLIDAY_SPAN_DAYS) throw new ConvexError("A holiday range can span at most one year.");
@@ -358,9 +287,6 @@ export const updateHoliday = mutation({
     const end = parseCalendarDate(args.endDate);
     if (start === null || end === null) throw new ConvexError("Holiday dates must be real calendar dates.");
     const recursYearly = args.recursYearly === true;
-    // Same ordering rule as addHoliday: repeating ranges keep their entered
-    // order (a start after the end wraps the year boundary); one-time ranges
-    // normalize to chronological order.
     const first = recursYearly ? start : Math.min(start, end);
     const last = recursYearly ? end : Math.max(start, end);
     if (!recursYearly && last - first > MAX_HOLIDAY_SPAN_DAYS) throw new ConvexError("A holiday range can span at most one year.");
@@ -384,11 +310,6 @@ export const removeHoliday = mutation({
   },
 });
 
-/**
- * Grants the calendar permission to existing role documents that hold the
- * whole company-management set — the built-in Admin and admin-equivalent
- * custom roles. Run once after deploy: `npx convex run workCalendar:backfillManageCalendarCapability`.
- */
 export const backfillManageCalendarCapability = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {

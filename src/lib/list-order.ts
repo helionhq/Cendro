@@ -15,7 +15,6 @@ export function mergeFilteredListOrder(
   return fullOrder.map((id) => (filtered.has(id) ? next[nextIndex++] ?? id : id));
 }
 
-/** Saved IDs that are present keep their saved order; every other row follows the supplied default order. */
 export function restoreListCustomOrder<TRow extends ListOrderRow>(
   rows: readonly TRow[],
   customOrder: readonly string[] | null | undefined,

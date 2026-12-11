@@ -6,9 +6,6 @@ import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { inputClassName } from "@/components/ui/input";
 
-// Values are "YYYY-MM-DD" calendar dates, not instants: they parse into local
-// Date parts (never `new Date(value)`, which anchors at UTC midnight and can
-// shift the shown day in negative-UTC timezones).
 function parseDateValue(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
   if (!match) return null;
@@ -35,9 +32,6 @@ function sameDay(a: Date | null, b: Date) {
   return Boolean(a && a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate());
 }
 
-// Free-text entry: ISO dates, today/tomorrow/yesterday, and anything
-// Date.parse accepts ("Oct 5, 2026", "10/5/2026"). Inputs without a 4-digit
-// year assume the current year so "Dec 25" lands on the upcoming holiday.
 function parseDraft(value: string): Date | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -47,8 +41,6 @@ function parseDraft(value: string): Date | null {
   if (lowered === "today") return new Date();
   if (lowered === "tomorrow") return new Date(Date.now() + 86_400_000);
   if (lowered === "yesterday") return new Date(Date.now() - 86_400_000);
-  // Loose ISO ("2026-10-5") is parsed as UTC by Date.parse — build it from
-  // local parts so the day doesn't shift.
   const looseIso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
   if (looseIso) return parseDateValue(`${looseIso[1]}-${looseIso[2].padStart(2, "0")}-${looseIso[3].padStart(2, "0")}`);
   const withYear = /\d{4}/.test(trimmed) ? trimmed : `${trimmed}, ${new Date().getFullYear()}`;
@@ -60,12 +52,6 @@ function parseDraft(value: string): Date | null {
 
 const DAY_KEY_OFFSETS: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
-/**
- * Date-only field with a calendar popover — the form-input counterpart of the
- * task table's inline DatePicker, emitting "YYYY-MM-DD" values. Built on
- * Popover (not DropdownMenu) so Tab and the typed-date input stay reachable —
- * menus trap focus on registered items only.
- */
 export function DateField({
   value,
   onChange,
@@ -132,8 +118,6 @@ export function DateField({
     return true;
   };
 
-  // Arrow keys move focus across the day grid; stepping off the edge swaps the
-  // displayed month and focuses the target day once it renders.
   const handleGridKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const offset = DAY_KEY_OFFSETS[event.key];
     if (offset === undefined) return;
@@ -155,8 +139,6 @@ export function DateField({
       <Popover.Trigger asChild disabled={disabled}>
         <button
           type="button"
-          // A fixed aria-label would hide the picked date from the accessible
-          // name — announce it alongside ("Holiday start date, Dec 24, 2026").
           aria-label={ariaLabel ? `${ariaLabel}${selected ? `, ${formatDisplay(selected)}` : ""}` : undefined}
           disabled={disabled}
           className={cn(inputClassName, "flex items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-60", !value && "text-[var(--ink-faint)]", className)}

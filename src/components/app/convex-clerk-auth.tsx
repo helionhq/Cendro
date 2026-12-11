@@ -26,8 +26,7 @@ function useClerkAuthForConvex() {
       fetchToken(sessionClaims?.aud === "convex"
         ? { skipCache: forceRefreshToken }
         : { template: "convex", skipCache: forceRefreshToken }),
-    // Convex re-runs setAuth when this identity changes, so the principal and
-    // retry generation belong here even though the call doesn't read them.
+    // Convex re-runs setAuth only when this identity changes, so the retry generation belongs here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [fetchToken, sessionId, orgId, orgRole, sessionClaims?.aud, attempt],
   );

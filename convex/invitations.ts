@@ -12,8 +12,6 @@ export const preview = query({
     if (!invitation || invitation.status !== "pending") return null;
     const company = await ctx.db.get(invitation.companyId);
     if (!company || company.deletedAt) return null;
-    // The client owns time-based presentation; cached queries do not rerun at expiry.
-    // Acceptance still checks the authoritative server clock.
     return { role: invitation.role, companyName: company.name, expiresAt: invitation.expiresAt };
   },
 });

@@ -37,8 +37,6 @@ import { usePaletteSearch } from "./use-palette-search";
 import { normalizePaletteQuery, PALETTE_MAX_QUERY_LENGTH } from "@/lib/palette-search";
 import { cn, initials } from "@/lib/utils";
 
-// The assistant panel is heavy (AI SDK, markdown rendering) and rarely opened;
-// keep it out of the shell bundle until first use.
 const AiPanel = dynamic(() => import("./ai-panel").then((m) => m.AiPanel), { ssr: false });
 
 const nav = [
@@ -160,7 +158,6 @@ function MobileNavDrawer({
   );
 }
 
-/** Lets any part of the shell open the single palette instance mounted by ShellSearch. */
 const SearchPaletteContext = createContext<(open: boolean) => void>(() => {});
 
 function ShellCard({ children }: { children: React.ReactNode }) {
@@ -400,8 +397,6 @@ function SearchCommandDialog({
   }
 
   const flatRows = sections.flatMap((section) => section.rows);
-  // Selection is tracked by row key, not position, so async results arriving
-  // above the highlighted row can't silently move the Enter target.
   const activeRowIndex = Math.max(0, flatRows.findIndex((row) => row.key === activeKey));
   const truncated = Boolean(entityResults?.jd?.truncated || entityResults?.oneTime?.truncated || entityResults?.sops?.truncated);
 
@@ -652,14 +647,10 @@ function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; 
     if (accessStatus === "signedOut") router.replace(`/sign-in?redirect_url=${encodeURIComponent(path)}`);
   }, [accessStatus, path, router]);
 
-  // A navigation can complete before the drawer's close handler runs (e.g. a
-  // route push from another control); never leave the drawer over a new page.
   useEffect(() => {
     setNavOpen(false);
   }, [path]);
 
-  // The drawer is hidden by layout at md; close it so a rotation or resize does
-  // not leave an invisible dialog holding focus and the scroll lock.
   useEffect(() => {
     const wide = window.matchMedia("(min-width: 768px)");
     const onChange = () => {
@@ -801,11 +792,6 @@ function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; 
   );
 }
 
-/**
- * Owns the single command-palette instance and its global Ctrl/Cmd+K shortcut.
- * Both shell layouts mount an AccountCompanyMenu, so the dialog lives here to
- * avoid stacked duplicates.
- */
 function ShellSearch({ children }: { children: React.ReactNode }) {
   const { companies, activeCompanyId, setActiveCompanyId, active } = useCompany();
   const [open, setOpen] = useState(false);

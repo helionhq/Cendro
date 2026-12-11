@@ -203,8 +203,6 @@ export function sortTaskListRows<TRow extends TaskListOrderingRow>(
   return [...rows].sort((a, b) => compareTaskListRows(taskType, sort, a, b));
 }
 
-// Legacy preferences (orderFormat !== "vector") still carry per-task fractional
-// keys; rows without one keep their default-order slot.
 export function restoreTaskListCustomOrder<TRow extends TaskListOrderingRow>(
   rows: readonly TRow[],
   taskType: TaskListTaskType,

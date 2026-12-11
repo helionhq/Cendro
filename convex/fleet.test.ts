@@ -182,7 +182,6 @@ describe("fleet sync", () => {
       displayName: "Truck One",
     });
 
-    // Five minutes later: APL-079 has a newer reading; LE-3166 is absent.
     vi.setSystemTime(pinnedNow + 5 * 60_000);
     stubTracker([
       rawVehicle("APL-079", 100_500_000, {
@@ -205,7 +204,6 @@ describe("fleet sync", () => {
     expect(le.missingFromTrackerAt).toBe(pinnedNow + 5 * 60_000);
     expect(le.status).toBe("missing");
 
-    // A later response that includes LE-3166 clears the missing marker.
     vi.setSystemTime(pinnedNow + 10 * 60_000);
     stubTracker([
       rawVehicle("APL-079", 100_500_000, {
@@ -226,8 +224,6 @@ describe("fleet sync", () => {
     expect(leAgain.missingFromTrackerAt).toBeNull();
     expect(leAgain.displayName).toBeNull();
 
-    // An empty 200 response while vehicles exist is a failed sync: nothing is
-    // marked missing and lastSyncAt does not advance.
     const successfulSyncAt = (
       await admin.query(api.fleet.getConnection, { companyId: f.companyA })
     ).lastSyncAt;
@@ -252,7 +248,6 @@ describe("fleet sync", () => {
       "The tracker returned no vehicles. Check the tracker key or try again.",
     );
 
-    // Empty with no existing vehicles remains a successful connection.
     const companyBConnect = await f.asUser("adminB").action(api.fleet.connect, {
       companyId: f.companyB,
       secretKey: "empty-key-0000",
@@ -268,7 +263,6 @@ describe("fleet sync", () => {
     const admin = f.asUser("adminA");
     await connectVehicles(f, [rawVehicle("APL-079", 100_000_000)]);
 
-    // Past the cooldown created by connect, so this attempt is allowed.
     vi.setSystemTime(pinnedNow + 2 * 60_000);
     stubTrackerDown();
     await expect(
@@ -277,7 +271,6 @@ describe("fleet sync", () => {
     const callsAfterFailure = fetchCallCount();
     expect(callsAfterFailure).toBe(1);
 
-    // The failed attempt reserved the cooldown, so the retry does not fetch.
     const retried = await admin.action(api.fleet.syncNow, { companyId: f.companyA });
     expect(retried.skipped).toBe(true);
     expect(fetchCallCount()).toBe(callsAfterFailure);
@@ -298,7 +291,6 @@ describe("fleet sync", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
-        // Replace the key while the old key's request is in flight.
         await f.t.run(async (ctx) => {
           await ctx.db.patch(connection!._id, {
             generation: (connection!.generation ?? 0) + 1,
@@ -340,9 +332,6 @@ describe("fleet sync", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
-        // Disconnect and reconnect while the old key's request is in flight.
-        // The replacement row restarts at generation 1, so only its identity
-        // can tell it apart from the row the sync started with.
         await f.t.run(async (ctx) => {
           await ctx.db.delete(connection!._id);
           await ctx.db.insert("fleetTrackerConnections", {
@@ -393,7 +382,6 @@ describe("fleet trips", () => {
       name: "Sana",
     });
 
-    // Tracker is down: start still succeeds with the last synced reading.
     stubTrackerDown();
     const started = await admin.action(api.fleet.startTrip, {
       companyId: f.companyA,
@@ -420,7 +408,6 @@ describe("fleet trips", () => {
       }),
     ).rejects.toThrow("This driver is already on a trip.");
 
-    // Tracker is back: returning captures the fresh odometer.
     stubTracker([
       rawVehicle("APL-079", 100_003_500, {
         RecordDateTime: `/Date(${pinnedNow})/`,
@@ -454,7 +441,6 @@ describe("fleet trips", () => {
       vehicle: { registrationNumber: "APL-079" },
     });
 
-    // The period filter is applied server-side, before pagination.
     const afterTrip = await admin.query(api.fleet.listTrips, {
       companyId: f.companyA,
       since: pinnedNow + 60_000,
@@ -465,7 +451,6 @@ describe("fleet trips", () => {
     const open = await admin.query(api.fleet.listOpenTrips, { companyId: f.companyA });
     expect(open.trips).toEqual([]);
 
-    // A repeated return is idempotent.
     const again = await admin.action(api.fleet.returnTrip, {
       companyId: f.companyA,
       tripId: started.tripId,
@@ -494,7 +479,6 @@ describe("fleet trips", () => {
       destination: "Depot",
     });
 
-    // The next successful response omits the vehicle that is out on a trip.
     vi.setSystemTime(pinnedNow + 5 * 60_000);
     stubTracker([
       rawVehicle("LE-3166", 20_000_000, {
@@ -525,8 +509,6 @@ describe("fleet trips", () => {
     });
     const manager = f.asUser("managerA");
 
-    // The Manager has fleet:log when the action authorizes, then loses it
-    // while the tracker fetch is in flight.
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -593,7 +575,6 @@ describe("fleet maintenance", () => {
       status.rows.map((row) => [row.registrationNumber, row.serviceStatus]),
     );
 
-    // 50,000 km service + 5,000 km interval = 55,000 km due; current is 54,600 km.
     expect(byRegistration.get("APL-079")).toMatchObject({
       status: "due_soon",
       nextDueOdometerMeters: 55_000_000,
@@ -601,14 +582,11 @@ describe("fleet maintenance", () => {
       kmRemaining: 400,
       daysRemaining: 5,
     });
-    // The same interval is already 100 km past due.
     expect(byRegistration.get("LE-3166")).toMatchObject({
       status: "overdue",
       kmRemaining: -100,
     });
-    // Interval configured, but no service has been logged.
     expect(byRegistration.get("APR-079")).toMatchObject({ status: "unknown" });
-    // No interval configured at all.
     expect(byRegistration.get("LES-6714")).toMatchObject({ status: "not_configured" });
 
     expect(status.rows.map((row) => row.registrationNumber)).toEqual([
@@ -628,7 +606,6 @@ describe("fleet fuel", () => {
     const ids = await vehicleIdsByName(f);
     const vehicleId = ids.get("APL-079")!;
 
-    // Hand-derived: four 500 km / 50 L fill-ups (10 km/L), then 300 km / 50 L (6 km/L).
     const odometers = [100_000_000, 100_500_000, 101_000_000, 101_500_000, 102_000_000, 102_300_000];
     await f.t.run(async (ctx) => {
       for (let index = 0; index < odometers.length; index += 1) {
@@ -718,8 +695,6 @@ describe("fleet fuel", () => {
       companyId: f.companyA,
       now: pinnedNow,
     });
-    // The 500 km odometer jump belongs to the future fill, so neither the
-    // distance nor its litres may enter this month's efficiency.
     expect(insights.currentMonthKm).toBe(0);
     expect(insights.currentMonthLitres).toBe(0);
     expect(insights.fleetKmPerL).toBeNull();
@@ -736,7 +711,6 @@ describe("fleet fuel", () => {
     const ids = await vehicleIdsByName(f);
     const vehicleId = ids.get("APL-079")!;
 
-    // 4 Nov 2026 in UTC: Aug/Sep/Oct are the three complete previous months.
     const fills = [
       { filledAt: Date.UTC(2026, 5, 15, 12), amount: 500, odometerMeters: 100_000_000 },
       { filledAt: Date.UTC(2026, 7, 15, 12), amount: 1_000, odometerMeters: 100_500_000 },
@@ -767,8 +741,6 @@ describe("fleet fuel", () => {
       }
     });
 
-    // Previous three complete months: Aug + Sep + Oct = 3,000, average 1,000.
-    // Current month spend is 2,000, which is above 130% of 1,000.
     const insights = await admin.query(api.fleet.fuelInsights, {
       companyId: f.companyA,
       now: pinnedNow,
@@ -838,7 +810,6 @@ describe("fleet fuel", () => {
       claimId: rejectedUpload.claimId,
     });
 
-    // SVG is image/* but is a stored-script vector, so it must be rejected.
     const svgUpload = await admin.mutation(api.fleet.generateUploadUrl, { companyId: f.companyA });
     const svgStorageId = await f.t.run(async (ctx) => {
       const storageId = await ctx.storage.store(new Blob(["<svg/>"], { type: "image/svg+xml" }));
@@ -864,7 +835,6 @@ describe("fleet fuel", () => {
     const upload = await admin.mutation(api.fleet.generateUploadUrl, { companyId: f.companyA });
     const imageStorageId = await f.t.run(async (ctx) => {
       const storageId = await ctx.storage.store(new Blob(["image"], { type: "image/jpeg" }));
-      // convex-test does not copy Blob.type into the _storage metadata row.
       await (ctx.db as unknown as { patch: (table: string, id: string, value: object) => Promise<void> }).patch(
         "_storage",
         storageId,
@@ -888,7 +858,6 @@ describe("fleet fuel", () => {
       photo: { storageId: imageStorageId, claimId: upload.claimId, fileName: "receipt.jpg" },
     });
     expect(entryId).toBeDefined();
-    // The claim is consumed rather than left for the sweep.
     expect(await f.t.run((ctx) => ctx.db.get(upload.claimId))).toBeNull();
 
     const list = await admin.query(api.fleet.listFuelEntries, {
@@ -913,8 +882,6 @@ describe("fleet fuel", () => {
     const ids = await vehicleIdsByName(f);
     const vehicleId = ids.get("APL-079")!;
 
-    // Six 10 km/L fills before 1 Aug, then a 6 km/L fill on 20 Oct. The four
-    // fills from May–July establish the baseline the spend window omits.
     const filledAt = [
       Date.UTC(2026, 4, 1, 12),
       Date.UTC(2026, 4, 15, 12),
@@ -967,13 +934,11 @@ describe("fleet fuel", () => {
     const ids = await vehicleIdsByName(f);
     const vehicleId = ids.get("APL-079")!;
 
-    // Omitted time means "now", so the tracker reading is usable.
     const todayServiceId = await admin.mutation(api.fleet.createServiceEntry, {
       companyId: f.companyA,
       vehicleId,
       description: "Today's service",
     });
-    // A backdated service must not borrow a reading that may include later driving.
     const backdatedServiceId = await admin.mutation(api.fleet.createServiceEntry, {
       companyId: f.companyA,
       vehicleId,
@@ -988,8 +953,6 @@ describe("fleet fuel", () => {
     expect(byId.get(todayServiceId)?.odometerMeters).toBe(100_000_000);
     expect(byId.get(backdatedServiceId)?.odometerMeters).toBeNull();
 
-    // Fuel needs an odometer for km/L, so a backdated fill-up without an
-    // explicit reading is rejected.
     const upload = await admin.mutation(api.fleet.generateUploadUrl, {
       companyId: f.companyA,
     });
@@ -1036,8 +999,6 @@ describe("fleet upload ownership", () => {
       assigneeMembershipIds: [f.adminM],
     });
 
-    // Both claims are issued before the blob exists, so only the shared
-    // ownership check (not the creation-time check) can reject the crossing.
     const fleetClaim = await admin.mutation(api.fleet.generateUploadUrl, {
       companyId: f.companyA,
     });
@@ -1080,7 +1041,6 @@ describe("fleet upload ownership", () => {
       companyId: f.companyA,
       claimId: fleetClaim.claimId,
     });
-    // The task's file survives the fleet cleanup path.
     expect(await f.t.run((ctx) => ctx.db.system.get("_storage", storageId))).not.toBeNull();
   });
 
@@ -1124,8 +1084,6 @@ describe("fleet upload ownership", () => {
       priority: "medium",
       assigneeMembershipIds: [f.adminM],
     });
-    // The blob is owned by a fleet entry, so attaching it to a task would make
-    // either feature's cleanup delete a file the other still uses.
     await expect(
       admin.mutation(api.tasks.addAttachment, {
         companyId: f.companyA,
@@ -1147,7 +1105,6 @@ describe("fleet role defaults", () => {
       defaultRoleCapabilities[name].filter((capability) => !capability.startsWith("fleet:"));
     await f.setRoleCapabilities(f.companyA, "Admin", previousDefaults("Admin"));
     await f.setRoleCapabilities(f.companyA, "Manager", previousDefaults("Manager"));
-    // A customized Manager in another company must keep its custom grants.
     await f.setRoleCapabilities(f.companyB, "Manager", [
       ...previousDefaults("Manager"),
       "tasks:jd:pause",

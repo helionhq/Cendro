@@ -11,9 +11,6 @@ import { rebuildJdTaskReportPage } from "./jdReport";
 
 const modules = import.meta.glob("./**/*.ts");
 const dayMs = 86_400_000;
-// A mid-month, mid-year Wednesday in the default company time zone (GMT+5).
-// Pinning it keeps relative fixtures inside one month, quarter and year no
-// matter when the suite runs.
 const pinnedNow = Date.UTC(2026, 8, 16, 12);
 
 beforeEach(() => {
@@ -40,8 +37,6 @@ function identity(key: string, email = `${key}@example.com`) {
   return { tokenIdentifier: `clerk|${key}`, subject: key, issuer: "https://clerk.test", email, name: key };
 }
 
-// Seeding through t.run skips the mutation triggers that keep the JD report
-// totals current, so rebuild them from the ledger as the backfill does.
 async function syncJdReport(t: TestConvex<typeof schema>) {
   const jdTaskIds = await t.run(async (ctx) => (await ctx.db.query("jdTasks").collect()).map((task) => task._id));
   for (const jdTaskId of jdTaskIds) {
@@ -54,8 +49,6 @@ async function syncJdReport(t: TestConvex<typeof schema>) {
   }
 }
 
-// Report work too large for the writing transaction, such as a company-wide
-// rebuild, continues in scheduled mutations.
 async function refreshJdReport(t: TestConvex<typeof schema>) {
   await vi.advanceTimersByTimeAsync(0);
   await t.finishInProgressScheduledFunctions();
@@ -66,8 +59,6 @@ async function seedBareCompany() {
   const ids = await t.run(async (ctx) => {
     const now = Date.now();
     const companyId = await ctx.db.insert("companies", { name: "Bare", createdAt: now });
-    // These tests assert the raw recurrence grid; an all-week calendar keeps
-    // the work-calendar overlay out of the picture.
     await ctx.db.insert("companyCalendars", { companyId, workingDays: [0, 1, 2, 3, 4, 5, 6], updatedAt: now });
     const adminUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|admin", email: "admin@example.com", firstName: "Admin", secondName: "", createdAt: now, updatedAt: now });
     const adminMembershipId = await ctx.db.insert("companyMemberships", { companyId, userId: adminUserId, role: "Admin", active: true, createdAt: now, updatedAt: now });
@@ -81,8 +72,6 @@ async function seedDashboardCompany() {
   const ids = await t.run(async (ctx) => {
     const now = Date.now();
     const companyId = await ctx.db.insert("companies", { name: "Acme", createdAt: now });
-    // These tests assert the raw recurrence grid; an all-week calendar keeps
-    // the work-calendar overlay out of the picture.
     await ctx.db.insert("companyCalendars", { companyId, workingDays: [0, 1, 2, 3, 4, 5, 6], updatedAt: now });
     const branchAId = await ctx.db.insert("branches", { companyId, name: "North", order: 0, createdAt: now, updatedAt: now });
     const branchBId = await ctx.db.insert("branches", { companyId, name: "South", order: 1, createdAt: now, updatedAt: now });
@@ -193,8 +182,6 @@ describe("dashboard analytics scoping", () => {
 
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now) });
-    // k=1 and k=3 are done; k=2, k=4, k=5 are past their deadline; today's
-    // cycle is not due yet, so it does not count.
     expect(dashboard.jd).toMatchObject({ due: 5, done: 2, missed: 3, waiting: 0, completionRate: 40 });
     const bucketTotals = dashboard.buckets.reduce(
       (sum, bucket) => ({ due: sum.due + bucket.jd.due, done: sum.done + bucket.jd.done }),
@@ -319,7 +306,6 @@ describe("dashboard analytics scoping", () => {
 
     await syncJdReport(t);
     const dashboard = await admin.query(api.analytics.dashboard, { companyId, now, period });
-    // Six one-time tasks, one completed; the single completed JD is its own 1/1.
     expect(dashboard.tasks).toMatchObject({ assigned: 6, done: 1, completionRate: 17 });
     expect(dashboard.jd).toMatchObject({ due: 1, done: 1, completionRate: 100 });
     expect(dashboard.jd.employees).toMatchObject([{ membershipId: employeeMembershipId, due: 1, done: 1, completionRate: 100 }]);
@@ -382,8 +368,6 @@ describe("dashboard analytics scoping", () => {
     const manager = t.withIdentity(identity("manager"));
     const period = monthPeriod(now);
     const dashboard = await manager.query(api.analytics.dashboard, { companyId, now, period });
-    // The manager's own task is not visible without analytics:view:self; the
-    // branch employee's task still is.
     expect(dashboard.tasks.assigned).toBe(1);
     expect(dashboard.tasks.employees.map((row) => row.membershipId)).toEqual([employeeMembershipId]);
     const summary = await manager.query(api.analytics.aiSummary, { companyId });
@@ -399,9 +383,6 @@ describe("dashboard analytics scoping", () => {
 });
 
 describe("dashboard historical JD cycles", () => {
-  // Fixed timestamps in the default company time zone (GMT+5); the query
-  // accounts in server time, so each test pins the clock to its fixture
-  // instant (the file-level timer pins the rest).
   const day = (iso: string) => new Date(`${iso}T00:00:00+05:00`).getTime();
 
   function jdDoc(
@@ -426,8 +407,6 @@ describe("dashboard historical JD cycles", () => {
   test("missed records keep their own deadline across recurrence changes", { timeout: 15_000 }, async () => {
     const ids = await seedDashboardCompany();
     const { t, companyId } = ids;
-    // The task ran weekly and missed Aug 31–Sep 7 (deadline Sep 6); the
-    // recurrence was later switched to monthly, moving the doc to that grid.
     const jdTaskId = await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "monthly", csa: day("2026-09-01"), scs: day("2026-09-01"), createdAt: day("2026-08-20") })));
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCycleRecords", { companyId, jdTaskId, cycleStart: day("2026-08-31"), cycleEnd: day("2026-09-07"), status: "missed", recordedAt: day("2026-09-08") });
@@ -436,15 +415,12 @@ describe("dashboard historical JD cycles", () => {
     vi.setSystemTime(now);
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: { unit: "month", date: "2026-09-12" } });
-    // September ends today, so only the missed Sep 6 deadline is in the period.
     expect(dashboard.jd).toMatchObject({ due: 1, done: 0, missed: 1, waiting: 0, completionRate: 0 });
   });
 
   test("legacy completions off the current grid count by their completion date", { timeout: 15_000 }, async () => {
     const ids = await seedDashboardCompany();
     const { t, companyId, employeeMembershipId } = ids;
-    // A weekly Sep 7–14 cycle completed on Sep 8 (real deadline Sep 13); the
-    // recurrence was later switched to monthly and the row predates cycleEnd.
     const jdTaskId = await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "monthly", csa: day("2026-09-01"), scs: day("2026-09-01") })));
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId, cycleStart: day("2026-09-07"), completedByMembershipId: employeeMembershipId, completedAt: day("2026-09-08") + 3_600_000 });
@@ -459,20 +435,15 @@ describe("dashboard historical JD cycles", () => {
   test("legacy completions on the current grid keep their reconstructed deadline", { timeout: 15_000 }, async () => {
     const ids = await seedDashboardCompany();
     const { t, companyId, employeeMembershipId } = ids;
-    // Monthly task completed early on Aug 5; the August deadline is Aug 31.
-    // The completion row predates cycleEnd so the deadline is reconstructed.
     const jdTaskId = await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "monthly", csa: day("2026-08-01"), scs: day("2026-08-01") })));
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId, cycleStart: day("2026-08-01"), completedByMembershipId: employeeMembershipId, completedAt: day("2026-08-05") + 3_600_000 });
     });
     const now = Date.now();
     const admin = t.withIdentity(identity("admin"));
-    // No deadline falls inside the first week of August even though the
-    // completion happened there.
     await syncJdReport(t);
     const early = await admin.query(api.analytics.dashboard, { companyId, now, period: { unit: "week", date: "2026-08-02" } });
     expect(early.jd).toMatchObject({ due: 0, done: 0, missed: 0, waiting: 0, completionRate: null });
-    // The reconstructed Aug 31 deadline only counts in a period covering it.
     const month = await admin.query(api.analytics.dashboard, { companyId, now, period: { unit: "month", date: "2026-08-01" } });
     expect(month.jd).toMatchObject({ due: 1, done: 1, missed: 0, waiting: 0, completionRate: 100 });
   });
@@ -480,14 +451,11 @@ describe("dashboard historical JD cycles", () => {
   test("a task more than 200 cycles behind still reports its recent in-period cycles", { timeout: 15_000 }, async () => {
     const ids = await seedDashboardCompany();
     const { t, companyId } = ids;
-    // Daily task whose cycleStartedAt lagged ~250 cycles without cron records.
     await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "daily", csa: day("2026-01-05"), scs: day("2026-01-05") })));
     const now = day("2026-09-12") + 15 * 3_600_000;
     vi.setSystemTime(now);
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: { unit: "month", date: "2026-09-12" } });
-    // Sep 1–11 elapsed; August is outside the selected month and today's
-    // cycle is not due yet.
     expect(dashboard.jd.due).toBe(11);
     expect(dashboard.jd.missed).toBe(11);
     expect(dashboard.isTruncated).toBe(false);
@@ -496,7 +464,6 @@ describe("dashboard historical JD cycles", () => {
   test("more in-period elapsed cycles than the cap are flagged as truncated", { timeout: 15_000 }, async () => {
     const ids = await seedDashboardCompany();
     const { t, companyId } = ids;
-    // Dates stay relative to now because the query clamps now to server time.
     const now = Date.now();
     const start = now - 260 * dayMs;
     await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "daily", csa: start, scs: start, createdAt: start })));
@@ -509,9 +476,6 @@ describe("dashboard historical JD cycles", () => {
   test("a stored missed deadline survives a recurrence change onto the same cycle start", { timeout: 15_000 }, async () => {
     const ids = await seedDashboardCompany();
     const { t, companyId } = ids;
-    // The task was weekly and missed the Sep 1–8 cycle (deadline Sep 7); the
-    // recurrence was later switched to monthly, so the current grid cycle
-    // shares the same Sep 1 start but reconstructs a Sep 30 deadline.
     const jdTaskId = await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "monthly", csa: day("2026-09-01"), scs: day("2026-09-01") })));
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCycleRecords", { companyId, jdTaskId, cycleStart: day("2026-09-01"), cycleEnd: day("2026-09-08"), status: "missed", recordedAt: day("2026-09-08") });
@@ -520,8 +484,6 @@ describe("dashboard historical JD cycles", () => {
     vi.setSystemTime(now);
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: { unit: "month", date: "2026-09-12" } });
-    // The stored Sep 7 deadline stays in the period; the current-grid
-    // reconstruction must not overwrite it with Sep 30.
     expect(dashboard.jd).toMatchObject({ due: 1, done: 0, missed: 1, waiting: 0, completionRate: 0 });
   });
 
@@ -537,7 +499,6 @@ describe("dashboard historical JD cycles", () => {
     vi.setSystemTime(now);
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: { unit: "month", date: "2026-09-12" } });
-    // Sep 9–11 elapsed; Sep 9 is a single completed cycle; today is not counted.
     expect(dashboard.jd).toMatchObject({ due: 3, done: 1, missed: 2, waiting: 0, completionRate: 33 });
   });
 
@@ -546,8 +507,6 @@ describe("dashboard historical JD cycles", () => {
     const { t, companyId, employeeMembershipId } = ids;
     const jdTaskId = await t.run(async (ctx) => await ctx.db.insert("jdTasks", jdDoc(ids, { recurrence: "daily", csa: day("2026-09-09"), scs: day("2026-09-09"), createdAt: day("2026-09-09") })));
     await t.run(async (ctx) => {
-      // Sep 9–11 are all completed, but 500 retired completions from a reset
-      // grid sort ahead of Sep 10 and 11, past what one read returns.
       for (const date of ["2026-09-09", "2026-09-10", "2026-09-11"]) {
         await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId, cycleStart: day(date), cycleEnd: day(date) + dayMs, completedByMembershipId: employeeMembershipId, completedAt: day(date) + 3_600_000 });
       }
@@ -560,8 +519,6 @@ describe("dashboard historical JD cycles", () => {
     vi.setSystemTime(now);
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: { unit: "month", date: "2026-09-12" } });
-    // The totals already hold every cycle as done; the incomplete read is
-    // flagged rather than reconstructed into misses.
     expect(dashboard.isTruncated).toBe(true);
     expect(dashboard.jd).toMatchObject({ due: 503, done: 503, missed: 0, waiting: 0 });
   });
@@ -598,8 +555,6 @@ describe("dashboard historical JD cycles", () => {
       });
       return id;
     });
-    // The writer skips a missed record for the pending cycle but still moves
-    // the task floor past it.
     await t.mutation(internal.tasks.catchUpMissedJdCycles, { taskId: jdTaskId });
     const floor = await t.run(async (ctx) => (await ctx.db.get(jdTaskId))!.cycleStartedAt);
     expect(floor).toBe(today.start);
@@ -629,7 +584,6 @@ describe("dashboard historical JD cycles", () => {
         updatedAt: day("2026-08-31"),
       });
     });
-    // Monday morning: last week's Sunday deadline moved to the end of today.
     const now = day("2026-09-14") + 10 * 3_600_000;
     vi.setSystemTime(now);
     await syncJdReport(t);
@@ -663,14 +617,10 @@ describe("dashboard historical JD cycles", () => {
     const now = Date.now();
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now) });
-    // Jan 1 – Sep 15 are due in the current year and every one is completed;
-    // the previous year is complete too.
     expect(dashboard.jd).toMatchObject({ due: 258, done: 258, missed: 0, completionRate: 100, previousCompletionRate: 100 });
   });
 
   test("a workspace whose ledger outgrows one query still reports exact totals", { timeout: 180_000 }, async () => {
-    // Production's shape: many daily JDs, each alternating done and missed for
-    // most of a year — more ledger rows than one Convex query may read.
     const { t, companyId, adminMembershipId } = await seedBareCompany();
     const taskCount = 60;
     const firstDay = day("2026-01-01");
@@ -682,7 +632,6 @@ describe("dashboard historical JD cycles", () => {
           reference: `JD-${n}`,
           title: `Daily ${n}`,
           recurrence: "daily",
-          // The missed-cycle job is up to date: every elapsed cycle has a row.
           cycleStartedAt: today,
           status: "due",
           statusCycleStart: today,
@@ -701,13 +650,10 @@ describe("dashboard historical JD cycles", () => {
     const admin = t.withIdentity(identity("admin"));
     const now = Date.now();
 
-    // Jan 1 – Sep 15 is 258 daily cycles per task: 129 done, 129 missed.
     const team = await admin.query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now) });
     expect(team.isTruncated).toBe(false);
     expect(team.jd).toMatchObject({ due: 258 * taskCount, done: 129 * taskCount, missed: 129 * taskCount, waiting: 0, completionRate: 50 });
 
-    // The person view lists the newest misses; the long tail is not an
-    // incomplete report.
     const person = await admin.query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now), membershipId: adminMembershipId });
     expect(person.isTruncated).toBe(false);
     expect(person.jd.missed).toBe(129 * taskCount);
@@ -717,9 +663,6 @@ describe("dashboard historical JD cycles", () => {
 
   test("changing the company time zone moves counted work to its new local month", { timeout: 15_000 }, async () => {
     const { t, companyId, adminMembershipId } = await seedBareCompany();
-    // Due 01:59 UTC on Sep 1: 21:59 on Monday Aug 31 in New York, 06:59 Sep 1
-    // in Karachi. New York's week segment opens Aug 31 04:00 UTC, still
-    // August in Karachi, so stale totals would stay in the wrong month.
     const cycleEnd = Date.UTC(2026, 8, 1, 2);
     const jdTaskId = await t.run(async (ctx) => {
       await ctx.db.patch(companyId, { timeZone: "America/New_York" });
@@ -748,15 +691,12 @@ describe("dashboard historical JD cycles", () => {
     await refreshJdReport(t);
     expect([await doneIn("2026-08-15"), await doneIn("2026-09-15")]).toEqual([0, 1]);
 
-    // A refresh queued before the change still carries New York's month key.
     await t.mutation(internal.jdReport.refreshMonthsLater, { months: [{ jdTaskId, monthStart: currentJdCycle("monthly", cycleEnd - dayMs, "America/New_York").start }] });
     expect([await doneIn("2026-08-15"), await doneIn("2026-09-15")]).toEqual([0, 1]);
   });
 
   test("a holiday edit leaves recorded deadlines alone and rebuilds no history", { timeout: 15_000 }, async () => {
     const { t, companyId, adminMembershipId } = await seedBareCompany();
-    // A weekly cycle completed with its Aug 30 deadline stored on the row. A
-    // closure added over that deadline afterwards cannot move recorded work.
     const now = Date.UTC(2026, 8, 2, 12);
     vi.setSystemTime(now);
     await t.run(async (ctx) => {
@@ -783,8 +723,6 @@ describe("dashboard historical JD cycles", () => {
     await admin.mutation(api.workCalendar.addHoliday, { companyId, name: "Closure", startDate: "2026-08-30", endDate: "2026-08-31" });
     const reportJobs = await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((job) => job.name.includes("jdReport")));
     expect(reportJobs).toEqual([]);
-    // Nothing to rebuild: a fresh rebuild under the new calendar lands on the
-    // same month.
     await t.mutation(internal.jdReport.rebuildCompany, { companyId });
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
     expect([await doneIn("2026-08-15"), await doneIn("2026-09-15")]).toEqual([1, 0]);
@@ -807,7 +745,6 @@ describe("dashboard historical JD cycles", () => {
         createdAt: Date.UTC(2025, 7, 1),
         updatedAt: Date.UTC(2025, 7, 1),
       });
-      // Thirteen months take three rebuild pages; every cycle is completed.
       for (let month = 0; month < 13; month++) {
         const start = Date.UTC(2025, 7 + month, 1);
         await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId, cycleStart: start, cycleEnd: Date.UTC(2025, 8 + month, 1), completedByMembershipId: adminMembershipId, completedAt: start + 3_600_000 });
@@ -820,12 +757,9 @@ describe("dashboard historical JD cycles", () => {
     const admin = t.withIdentity(identity("admin"));
     const now = Date.now();
     const current = await admin.query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now) });
-    // Aug–Dec 2025 is the previous year; Jan–Aug 2026 is this year.
     expect(current.jd).toMatchObject({ due: 8, done: 8, missed: 0, completionRate: 100, previousCompletionRate: 100 });
     expect((await admin.query(api.analytics.dashboard, { companyId, now, period: yearPeriod(Date.UTC(2025, 8, 16, 12)) })).jd).toMatchObject({ due: 5, done: 5, completionRate: 100 });
 
-    // Rebuilding again lands on the same merge after removing what the first
-    // run stored.
     await t.mutation(internal.jdReport.rebuildCompany, { companyId });
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
     expect((await admin.query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now) })).jd).toMatchObject({ due: 8, done: 8, missed: 0, completionRate: 100, previousCompletionRate: 100 });
@@ -859,8 +793,6 @@ describe("dashboard period breakdowns", () => {
 
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: yearPeriod(now) });
-    // Three days are due: one completed, one with no ledger entry, one waiting
-    // on its confirmer. Today's cycle is not due yet.
     expect(dashboard.jd).toMatchObject({ due: 3, done: 1, missed: 1, waiting: 1, completionRate: 33 });
     expect(dashboard.jd.byFrequency.find((row) => row.recurrence === "daily")).toMatchObject({ due: 3, done: 1, missed: 1, waiting: 1, completionRate: 33 });
     expect(dashboard.jd.byFrequency).toHaveLength(8);
@@ -909,7 +841,6 @@ describe("dashboard period breakdowns", () => {
     const monthly = dashboard.jd.byFrequency.find((row) => row.recurrence === "monthly");
     expect(monthly).toMatchObject({ jdCount: 1, due: 0, done: 0, completionRate: null, upcoming: { count: 1, dueDate: lastDayOfMonthField(now) } });
     const daily = dashboard.jd.byFrequency.find((row) => row.recurrence === "daily");
-    // Yesterday's daily cycle is past its deadline; today's is still upcoming.
     expect(daily).toMatchObject({ jdCount: 1, due: 1, missed: 1, upcoming: { count: 1, dueDate: dateField(now) } });
   });
 
@@ -924,7 +855,6 @@ describe("dashboard period breakdowns", () => {
         title: "Monthly close",
         recurrence: "monthly",
         cycleStartedAt: month.start,
-        // Completing a cycle writes its row and stamps the task together.
         status: "completed",
         statusCycleStart: month.start,
         assigneeMembershipIds: [adminMembershipId],
@@ -937,12 +867,8 @@ describe("dashboard period breakdowns", () => {
 
     await syncJdReport(t);
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: monthPeriod(now) });
-    // The deadline is later this month than "today", but finishing it early
-    // still counts it as done inside the selected period.
     expect(dashboard.jd).toMatchObject({ due: 1, done: 1, missed: 0, waiting: 0, completionRate: 100 });
     expect(dashboard.jd.byFrequency.find((row) => row.recurrence === "monthly")?.upcoming).toBeNull();
-    // The deadline's week has not started, so its bar stays empty rather than
-    // showing 100% ahead of time; no bar carries the early completion yet.
     const deadlineBucket = dashboard.buckets.find((bucket) => bucket.endDate === lastDayOfMonthField(now));
     expect(deadlineBucket).toMatchObject({ state: "future", jd: { due: 0, done: 0, completionRate: null } });
     expect(dashboard.buckets.every((bucket) => bucket.jd.due === 0)).toBe(true);

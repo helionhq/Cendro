@@ -81,11 +81,6 @@ export async function roleNameCapabilities(
   return await promise;
 }
 
-/**
- * Inserts the default Admin/Manager/Employee role documents for a company
- * that does not have any roles yet. Idempotent and never resurrects roles an
- * admin deliberately removed.
- */
 export async function ensureDefaultRoles(ctx: MutationCtx, companyId: Id<"companies">) {
   const existing = await ctx.db
     .query("roles")
@@ -126,19 +121,11 @@ export async function membershipCapabilities(ctx: Ctx, m: Doc<"companyMembership
 }
 
 export type RoleManagerChange = {
-  /** Memberships whose role name is about to change. */
   roleChanges?: ReadonlyMap<Id<"companyMemberships">, string>;
-  /** Memberships whose active flag is about to change. */
   activeChanges?: ReadonlyMap<Id<"companyMemberships">, boolean>;
-  /** Capability overrides for role names being edited (role name -> next capabilities). */
   capabilityChanges?: ReadonlyMap<string, readonly string[]>;
 };
 
-/**
- * Guarantees at least one active member retains the role-management
- * capability after the supplied pending changes. Must run inside the same
- * transaction as the mutation it guards.
- */
 export async function assertRoleManagerRemains(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -182,7 +169,6 @@ export async function requireCapability(ctx: Ctx, companyId: Id<"companies">, ca
   return auth;
 }
 
-/** Same check as requireCapability against capabilities the caller already resolved. */
 export function assertCapability(caps: Set<Capability>, capability: Capability) {
   if (!caps.has(capability)) throw new ConvexError("You do not have access to do that.");
 }
@@ -270,11 +256,6 @@ export async function getManagedMembershipIds(
   return ids;
 }
 
-/**
- * Scans a manager's scope without the default 500-row authorization cache.
- * The scan stops after one extra scope or membership row, so callers can
- * disclose that a bounded result may omit additional people.
- */
 export async function scanManagedMembershipIds(
   ctx: QueryCtx,
   companyId: Id<"companies">,
@@ -447,8 +428,6 @@ export async function isManagedMembership(
     return true;
   }
 
-  // This is the authoritative fallback for an individual target, so it must
-  // inspect every assignment rather than reuse the bounded scope cache.
   for await (const assignment of ctx.db
     .query("userBranchAssignments")
     .withIndex("by_membershipId_and_branchId", (q) => q.eq("membershipId", membershipId))) {
@@ -482,7 +461,6 @@ export async function isManagedMembership(
   return false;
 }
 
-/** Whether this member is an active part of the company who can confirm task completion. */
 export async function canConfirmTasks(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -494,10 +472,6 @@ export async function canConfirmTasks(
   return (await roleNameCapabilities(ctx, companyId, membership.role, roleCache)).has("tasks:confirm");
 }
 
-/**
- * The members a person reports to: managers whose scope covers them directly
- * or through one of their branches or departments. Never includes the person.
- */
 export async function managerMembershipIdsOf(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -570,7 +544,6 @@ export async function assertCanAssign(
   throw new ConvexError("You can only assign tasks inside your allowed scope.");
 }
 
-/** Update authority that does not depend on the assignee/creator self scope. */
 async function hasNonSelfTaskUpdate(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -603,12 +576,6 @@ export async function assertCanUpdateTask(
   throw new ConvexError("You cannot update this task.");
 }
 
-/**
- * Changing who confirms a task is structural, not ordinary editing: it must
- * not rely on self-scoped update authority, or an assignee could appoint
- * themselves (or clear their own approver) and self-approve their work.
- * Managed scope always includes the caller, so an assignee needs update:any.
- */
 export async function canChangeTaskConfirmer(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -696,19 +663,11 @@ export async function membershipDepartmentIds(
 }
 
 export type SopListRowAuth = {
-  /** The viewer's own branch assignments, memoized once per list operation. */
   selfBranchIds?: () => Promise<Set<Id<"branches">>>;
-  /** The viewer's own department assignments, memoized once per list operation. */
   selfDepartmentIds?: () => Promise<Set<Id<"departments">>>;
-  /** Department lookup memoized per id — one get per distinct department. */
   departmentById?: (departmentId: Id<"departments">) => Promise<Doc<"departments"> | null>;
 };
 
-/**
- * Per-list memoized lookups shared by every SOP row check. Without them,
- * visibility and filter checks re-read the viewer's own assignments once per
- * SOP row on the page.
- */
 export function sopListScopeAuth(ctx: Ctx, companyId: Id<"companies">, membershipId?: Id<"companyMemberships">): SopListRowAuth {
   let selfBranchIds: Promise<Set<Id<"branches">>> | undefined;
   let selfDepartmentIds: Promise<Set<Id<"departments">>> | undefined;

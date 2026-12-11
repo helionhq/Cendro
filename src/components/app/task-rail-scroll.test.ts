@@ -145,7 +145,7 @@ describe("task-rail-scroll pure helpers", () => {
     expect(node.dataset.scrollStart).toBe("true");
     expect(node.dataset.scrollEnd).toBe("true");
 
-    node.scrollLeft = 200; // maxScroll = 500 - 300 = 200
+    node.scrollLeft = 200;
     syncToggleScrollState(node);
     expect(node.dataset.scrollStart).toBe("true");
     expect(node.dataset.scrollEnd).toBe("false");
@@ -166,19 +166,16 @@ describe("task-rail-scroll pure helpers", () => {
     rail.getBoundingClientRect = () => railRect;
     rail.querySelector = (selector: string) => (selector === '[data-active="true"]' ? pill : null);
 
-    // Pill right: 480 > railRect.right - 36 (300 - 36 = 264) => diff = 480 - 264 = 216
     scrollActivePillIntoView(rail as any);
     expect(rail.scrollLeft).toBe(216);
 
-    // When pill is already comfortably visible, scrollLeft does not change
     activePillRect = { left: 150, right: 230 };
     scrollActivePillIntoView(rail as any);
     expect(rail.scrollLeft).toBe(216);
 
-    // When pill is clipped on the left edge: left: 110 < railRect.left + 36 (100 + 36 = 136) => diff = 136 - 110 = 26
     activePillRect = { left: 110, right: 190 };
     scrollActivePillIntoView(rail as any);
-    expect(rail.scrollLeft).toBe(190); // 216 - 26 = 190
+    expect(rail.scrollLeft).toBe(190);
   });
 
   test("scrollRail adjusts scrollLeft by step in left and right directions", () => {
@@ -186,7 +183,6 @@ describe("task-rail-scroll pure helpers", () => {
     rail.clientWidth = 300;
     rail.scrollLeft = 100;
 
-    // Step = Math.max(160, Math.min(240, Math.round(300 * 0.6))) = 180
     scrollRail(rail, "right");
     expect(rail.scrollLeft).toBe(280);
 
@@ -245,33 +241,25 @@ describe("useTaskRailAutoScroll hook", () => {
       root.render(React.createElement(TestHost));
     });
 
-    // Initial mount: rail is observed and scroll state is synced
-    // Active child rect is left: 400, right: 480 => diff = 480 - (200 - 36) = 316
     expect(observedElements).toHaveLength(1);
     expect(railElement.scrollLeft).toBe(316);
     expect(railElement.dataset.scrollStart).toBe("true");
     expect(hookResult!.canScrollStart).toBe(true);
     expect(hookResult!.canScrollEnd).toBe(true);
 
-    // Reset scroll position to test re-trigger
     railElement.scrollLeft = 0;
     railElement.dataset.scrollStart = "false";
 
-    // Switch company to "company-beta" with SAME role (canUseAllTasks: true)
-    // and SAME effectiveTaskView ("all")
     await act(async () => {
       setPropsFn({ activeCompanyId: "company-beta" });
     });
 
-    // Mount effect retriggers because activeCompanyId changed
     expect(railElement.scrollLeft).toBe(316);
     expect(railElement.dataset.scrollStart).toBe("true");
 
-    // Reset scroll position again to test effectiveTaskView switch
     railElement.scrollLeft = 0;
     railElement.dataset.scrollStart = "false";
 
-    // Switch effectiveTaskView from "all" to "my" with same company and role
     await act(async () => {
       setPropsFn({ effectiveTaskView: "my" });
     });
@@ -279,11 +267,10 @@ describe("useTaskRailAutoScroll hook", () => {
     expect(railElement.scrollLeft).toBe(316);
     expect(railElement.dataset.scrollStart).toBe("true");
 
-    // Test scrollRail method from hook
     act(() => {
       hookResult.scrollRail("left");
     });
-    expect(railElement.scrollLeft).toBe(156); // 316 - 160 = 156 (step for clientWidth 200 is 160)
+    expect(railElement.scrollLeft).toBe(156);
 
     await act(async () => {
       root.unmount();
