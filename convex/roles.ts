@@ -3,13 +3,7 @@ import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import {
-  assertRoleManagerRemains,
-  ensureDefaultRoles,
-  requireCapability,
-  requireMembership,
-  roleDocByName,
-} from "./permissions";
+import { assertRoleManagerRemains, ensureDefaultRoles, requireCapability, requireCompanyAccess, roleDocByName } from "./permissions";
 import { defaultRoleCapabilities, isKnownCapability, type Capability } from "../src/lib/permissions";
 import { nonEmpty } from "./validation";
 
@@ -169,7 +163,7 @@ export const enableFleetDefaults = internalMutation({
 export const ensureDefaults = mutation({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    await requireMembership(ctx, args.companyId);
+    await requireCompanyAccess(ctx, args.companyId);
     await ensureDefaultRoles(ctx, args.companyId);
     await deleteLegacyOverrideRows(ctx, args.companyId);
     return null;

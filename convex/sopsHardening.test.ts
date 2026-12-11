@@ -237,17 +237,8 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // By default, employee can list rows
-    const beforeRows = await f.asUser("employeeA1").query(api.sops.listRows, {
-      companyId: f.companyA,
-    });
-    expect(beforeRows.length).toBe(1);
-
-    const beforeList = await f.asUser("employeeA1").query(api.sops.list, {
-      companyId: f.companyA,
-      paginationOpts: { cursor: null, numItems: 10 },
-    });
-    expect(beforeList.page.length).toBe(1);
+    const rows = () => f.asUser("employeeA1").query(api.sops.listOrderingRows, { companyId: f.companyA, paginationOpts: { cursor: null, numItems: 10 } });
+    expect((await rows()).page).toHaveLength(1);
 
     // Remove sops:view:self from the Employee role
     await f.setRoleCapabilities(
@@ -256,17 +247,7 @@ describe("SOP authorization hardening", () => {
       defaultRoleCapabilities.Employee.filter((capability) => capability !== "sops:view:self"),
     );
 
-    // Employee cannot list rows anymore
-    const afterRows = await f.asUser("employeeA1").query(api.sops.listRows, {
-      companyId: f.companyA,
-    });
-    expect(afterRows.length).toBe(0);
-
-    const afterList = await f.asUser("employeeA1").query(api.sops.list, {
-      companyId: f.companyA,
-      paginationOpts: { cursor: null, numItems: 10 },
-    });
-    expect(afterList.page.length).toBe(0);
+    expect((await rows()).page).toHaveLength(0);
   });
 
   test("Task or analytics capabilities do not widen SOP managed scope or filter options", async () => {

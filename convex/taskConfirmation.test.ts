@@ -83,7 +83,7 @@ describe("task completion confirmation", () => {
       confirmerMembershipId: f.managerM,
     });
 
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId });
     const awaiting = await employee.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
     expect(awaiting.task.state).toMatchObject({ rawStatus: "awaiting_confirmation", status: "Awaiting confirmation" });
     expect(awaiting.task.completedAt).toBeUndefined();
@@ -115,11 +115,11 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId });
     const { _id: requestId } = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "one_time" })).rows[0];
     await manager.mutation(api.tasks.confirmTaskCompletion, { companyId: f.companyA, requestId });
 
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId });
 
     const after = await employee.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
     expect(after.task.state.rawStatus).toBe("completed");
@@ -142,7 +142,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
 
     const list = await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" });
     expect(list.rows).toHaveLength(1);
@@ -184,7 +184,7 @@ describe("task completion confirmation", () => {
       evidenceRequired: true,
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId, evidence: { text: "Draft proof" } });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId, evidence: { text: "Draft proof" } });
     const { _id: requestId } = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "one_time" })).rows[0];
 
     await manager.mutation(api.tasks.sendBackTaskCompletion, { companyId: f.companyA, requestId });
@@ -214,7 +214,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId });
     const { _id: requestId } = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "one_time" })).rows[0];
 
     // Another member holding tasks:confirm is not the designated confirmer.
@@ -280,7 +280,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId });
 
     await admin.mutation(api.tasks.updateOneTimeFields, { companyId: f.companyA, taskId, confirmerMembershipId: f.adminM });
     expect((await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "one_time" })).rows).toHaveLength(0);
@@ -445,9 +445,9 @@ describe("task completion confirmation", () => {
     });
     await f.setRoleCapabilities(f.companyA, "Manager", defaultRoleCapabilities.Manager.filter((capability) => capability !== "tasks:confirm"));
 
-    await expect(manager.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeId }))
+    await expect(manager.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeId }))
       .rejects.toThrow("You can no longer confirm this task. Ask an admin to choose a new confirmer.");
-    await expect(manager.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdId }))
+    await expect(manager.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdId }))
       .rejects.toThrow("You can no longer confirm this task. Ask an admin to choose a new confirmer.");
   });
 
@@ -471,13 +471,13 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeId });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdId });
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdId });
     const oneTimeRequest = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "one_time" })).rows[0];
     const jdRequest = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
 
-    await manager.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeId });
-    await manager.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdId });
+    await manager.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeId });
+    await manager.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdId });
 
     const oneTime = await admin.query(api.tasks.getOneTime, { companyId: f.companyA, taskId: oneTimeId });
     expect(oneTime.task.state.rawStatus).toBe("completed");
@@ -508,7 +508,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
     const request = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
 
     // Monday's daily cycle becomes Monday's weekly cycle.
@@ -541,7 +541,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
     const request = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
 
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, recurrence: "weekly" });
@@ -570,7 +570,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
     const request = (await f.asUser("managerA").query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
 
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, recurrence: "weekly" });
@@ -599,7 +599,7 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, recurrence: "weekly" });
 
     vi.setSystemTime(utc(6, 6));

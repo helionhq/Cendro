@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
-import { analyticsScopedMembershipIds, assertAnalyticsViewAccess, buildSopVisibilityContext, requireMembership, sopListScopeAuth, taskHasVisibleAssignee, visibleAssigneeMembershipIds, visibleSop } from "./permissions";
+import { analyticsScopedMembershipIds, assertAnalyticsViewAccess, buildSopVisibilityContext, requireCompanyAccess, sopListScopeAuth, taskHasVisibleAssignee, visibleAssigneeMembershipIds, visibleSop } from "./permissions";
 import { currentJdCycle, jdRecurrences, localDateField, localDayIndexAt, type JdRecurrence } from "./taskCycles";
 import { jdOccurrencesDueBetween, effectiveCurrentJdCycle, loadWorkCalendar, maxHolidaySpanDays, occurrenceDeadline } from "./workCalendar";
 import { bucketIndexFor, dashboardPeriodValidator, resolveDashboardPeriod, type DashboardPeriod } from "./dashboardTime";
@@ -107,7 +107,7 @@ async function dashboardAccess(
   companyId: Id<"companies">,
   completeness: QueryCompleteness,
 ) {
-  const { membership, company, capabilities: caps } = await requireMembership(ctx, companyId);
+  const { membership, company, capabilities: caps } = await requireCompanyAccess(ctx, companyId);
   assertAnalyticsViewAccess(caps);
 
   const dashboardScope: DashboardScope = caps.has("analytics:view:company") ? "company" : caps.has("analytics:view:managed_scope") ? "managed" : "self";
@@ -814,7 +814,7 @@ export const dashboard = query({
 });
 
 async function analyticsSummary(ctx: QueryCtx, args: { companyId: Id<"companies"> }) {
-  const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+  const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
   assertAnalyticsViewAccess(caps);
   const completeness: QueryCompleteness = { isTruncated: false, truncatedReads: 0, remaining: dashboardReadBudget };
   const scoped = await analyticsScopedMembershipIds(

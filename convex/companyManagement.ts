@@ -3,19 +3,7 @@ import { action, query, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import {
-  assertRoleManagerRemains,
-  canConfirmTasks,
-  ensureDefaultRoles,
-  memberFirstName,
-  memberFullName,
-  membershipCapabilities,
-  requireCapability,
-  requireMembership,
-  roleDocByName,
-  roleDocCapabilities,
-  roleNameCapabilities,
-} from "./permissions";
+import { assertRoleManagerRemains, canConfirmTasks, ensureDefaultRoles, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireCompanyAccess, roleDocByName, roleDocCapabilities, roleNameCapabilities } from "./permissions";
 import { baselineInvitationCapabilities, companyManagementCapabilities, isKnownCapability, type Capability } from "../src/lib/permissions";
 import { defaultTimeZone } from "./taskCycles";
 import { assertConfirmerInCompany } from "./tasks";
@@ -110,7 +98,7 @@ async function clearUserManagementRows(ctx: any, membershipId: Id<"companyMember
 export const overview = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, company, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, company, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     if (!companyManagementCapabilities.some((capability) => caps.has(capability))) throw new ConvexError("You do not have access to do that.");
     if (company.deletedAt) throw new ConvexError("Company not found.");
 

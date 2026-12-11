@@ -183,10 +183,6 @@ export function currentJdCycle(recurrence: JdRecurrence, now = Date.now(), timeZ
   }
 }
 
-export function previousJdCycle(recurrence: JdRecurrence, now = Date.now(), timeZone?: string | null): JdCycle {
-  const current = currentJdCycle(recurrence, now, timeZone);
-  const start = previousJdCycleStart(current.start, recurrence, timeZone);
-  return { start, end: current.start };
-}
+
 
 

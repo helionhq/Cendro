@@ -21,12 +21,6 @@ export function referenceSearchKey(value: string) {
  * row sits beyond the palette's bounded scan. Returns null when the query does
  * not parse as a code (letters + digits).
  */
-export function referenceCodeCandidate(value: string) {
-  const match = /^([a-z]+)[^a-z0-9]*0*(\d+)$/.exec(value.trim().toLowerCase());
-  if (!match) return null;
-  return `${match[1].toUpperCase()}-${match[2].padStart(3, "0")}`;
-}
-
 export const PALETTE_RESULT_LIMIT = 8;
 export const PALETTE_CANDIDATE_LIMIT = 128;
 const PALETTE_READ_BYTES = 2 * 1024 * 1024;

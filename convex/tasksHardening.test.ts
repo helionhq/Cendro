@@ -513,13 +513,13 @@ describe("task authorization hardening", () => {
       const overdue = await admin.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
       expect(overdue.task.state.rawStatus).toBe("overdue");
       expect(overdue.task.overdueAt).toBeDefined();
-      await expect(employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId })).rejects.toThrow(/Overdue tasks are locked/);
+      await expect(employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId })).rejects.toThrow(/Overdue tasks are locked/);
 
       await editor.mutation(update, { ...fields, taskId, dueDate: futureDueDate });
       const restored = await admin.query(api.tasks.getOneTime, { companyId: f.companyA, taskId });
       expect(restored.task.state).toMatchObject({ rawStatus: status, isOverdue: false });
       expect(restored.task.overdueAt).toBeUndefined();
-      await expect(employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId })).resolves.toBeNull();
+      await expect(employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId })).resolves.toBeNull();
     }
   });
 
@@ -570,9 +570,9 @@ describe("task authorization hardening", () => {
 
     const employee = f.asUser("employeeA1");
     await expect(employee.mutation(api.tasks.updateJdStatus, { companyId: f.companyA, taskId: jdTaskId, status: "in_progress" })).resolves.toBeNull();
-    await expect(employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdTaskId })).resolves.toBeNull();
+    await expect(employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdTaskId })).resolves.toBeNull();
     await expect(employee.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: oneTimeTaskId, status: "in_progress" })).resolves.toBeNull();
-    await expect(employee.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeTaskId })).resolves.toBeNull();
+    await expect(employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeTaskId })).resolves.toBeNull();
   });
 
   test("status updates stay closed to non-assignees without update access", async () => {
@@ -609,7 +609,7 @@ describe("task authorization hardening", () => {
     const other = f.asUser("employeeA2");
     await expect(other.mutation(api.tasks.updateJdStatus, { companyId: f.companyA, taskId: jdTaskId, status: "in_progress" })).rejects.toThrow("You cannot update this task.");
     await expect(other.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: oneTimeTaskId, status: "completed" })).rejects.toThrow("You cannot update this task.");
-    await expect(other.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeTaskId })).rejects.toThrow("You cannot update this task.");
+    await expect(other.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeTaskId })).rejects.toThrow("You cannot update this task.");
     await expect(other.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: unassignedTaskId, status: "completed" })).rejects.toThrow("You cannot update this task.");
 
     // Update-permission holders keep working on tasks they do not own.

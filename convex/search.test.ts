@@ -364,7 +364,6 @@ describe("search scan helpers stream instead of paginating", () => {
 
   const sites: [file: string, marker: string][] = [
     ["searchText.ts", "export async function searchPaletteRows"],
-    ["sops.ts", "async function filteredSopRows("],
     ["sops.ts", "async function visibleContentMatches("],
     ["sops.ts", "export const aiListSops = query("],
   ];

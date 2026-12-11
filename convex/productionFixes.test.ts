@@ -70,7 +70,7 @@ describe("production permission and validation fixes", () => {
       priority: "medium",
     });
 
-    await expect(t.withIdentity(identity("employee")).mutation(api.tasks.completeOneTime, { companyId, taskId })).resolves.toBeNull();
+    await expect(t.withIdentity(identity("employee")).mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId })).resolves.toBeNull();
   });
 
   test("self-assignment requires the explicit self-assign capability", async () => {
@@ -131,7 +131,7 @@ describe("production permission and validation fixes", () => {
 
     await expect(admin.query(api.tasks.listJdRows, { companyId, search: "jd-002", paginationOpts: { numItems: 10, cursor: null } })).resolves.toMatchObject({ page: [{ _id: secondJdId }] });
     await expect(admin.query(api.tasks.listOneTimeRows, { companyId, search: "TSK-001", paginationOpts: { numItems: 10, cursor: null } })).resolves.toMatchObject({ page: [{ _id: oneTimeId }] });
-    await expect(admin.query(api.sops.listRows, { companyId, search: "sop-001" })).resolves.toMatchObject([{ _id: sopId }]);
+    await expect(admin.query(api.sops.search, { companyId, query: "sop-001" })).resolves.toMatchObject({ sops: [{ _id: sopId }] });
   });
 
   test("SOPs can be created without a body", async () => {
@@ -351,16 +351,14 @@ describe("production permission and validation fixes", () => {
     await expect(t.withIdentity(identity("employee")).query(api.sops.get, { companyId, sopId: branchSopId })).resolves.toMatchObject({ title: "Branch" });
     await expect(t.withIdentity(identity("employee")).query(api.sops.get, { companyId, sopId: departmentSopId })).resolves.toMatchObject({ title: "Department" });
     await expect(t.withIdentity(identity("employee")).query(api.sops.get, { companyId, sopId: userSopId })).resolves.toMatchObject({ title: "User" });
-    const list = await t.withIdentity(identity("employee")).query(api.sops.list, { companyId, paginationOpts: { numItems: 10, cursor: null } });
+    const list = await t.withIdentity(identity("employee")).query(api.sops.listOrderingRows, { companyId, paginationOpts: { numItems: 10, cursor: null } });
     expect(Object.fromEntries(list.page.map((sop) => [sop.title, sop.scopeTargetName]))).toMatchObject({ Company: "Acme", Branch: "Downtown", Department: "Bakery", User: "Employee" });
     await expect(t.withIdentity(identity("admin2", "admin2@example.com")).query(api.sops.get, { companyId, sopId: branchSopId })).resolves.toMatchObject({ title: "Branch" });
     await expect(t.withIdentity(identity("admin")).query(api.sops.get, { companyId, sopId: userSopId })).resolves.toMatchObject({ title: "User" });
-    const adminAll = await t.withIdentity(identity("admin")).query(api.sops.listRows, { companyId, view: "all" });
-    expect(adminAll.map((sop) => sop.title).sort()).toEqual(["Branch", "Company", "Department", "User"]);
-    const branchFiltered = await t.withIdentity(identity("admin")).query(api.sops.listRows, { companyId, view: "all", branchId });
-    expect(branchFiltered.map((sop) => sop.title).sort()).toEqual(["Branch", "Department"]);
-    const adminMy = await t.withIdentity(identity("admin")).query(api.sops.listRows, { companyId, view: "my" });
-    expect(adminMy.map((sop) => sop.title)).toEqual(["Company"]);
+    const adminRows = (await t.withIdentity(identity("admin")).query(api.sops.listOrderingRows, { companyId, paginationOpts: { numItems: 10, cursor: null } })).page;
+    expect(adminRows.map((sop) => sop.title).sort()).toEqual(["Branch", "Company", "Department", "User"]);
+    expect(adminRows.filter((sop) => sop.filterBranchIds.includes(branchId)).map((sop) => sop.title).sort()).toEqual(["Branch", "Department"]);
+    expect(adminRows.filter((sop) => sop.matchesMyView).map((sop) => sop.title)).toEqual(["Company"]);
   });
 
   test("SOP scoped creation requires exactly one selected target", async () => {
@@ -428,7 +426,7 @@ describe("production permission and validation fixes", () => {
     await expect(t.withIdentity(identity("manager")).query(api.sops.get, { companyId, sopId: unmanagedDepartmentSopId })).rejects.toThrow("SOP not found");
     await expect(t.withIdentity(identity("manager")).query(api.sops.get, { companyId, sopId: unmanagedUserSopId })).rejects.toThrow("SOP not found");
 
-    const list = await t.withIdentity(identity("manager")).query(api.sops.listRows, { companyId, view: "all" });
+    const list = (await t.withIdentity(identity("manager")).query(api.sops.listOrderingRows, { companyId, paginationOpts: { numItems: 10, cursor: null } })).page;
     expect(list.map((sop) => sop.title).sort()).toEqual(["Managed branch SOP", "Managed department SOP", "Managed user SOP"]);
 
     const scopeOptions = await t.withIdentity(identity("manager")).query(api.sops.scopeOptions, { companyId });
@@ -508,7 +506,7 @@ describe("production permission and validation fixes", () => {
     const { t, companyId, adminMembershipId } = await seedCompany();
     const taskId = await t.withIdentity(identity("admin")).mutation(api.tasks.createOneTime, { companyId, title: "Activity task", description: "", dueDate: Date.now() + 86_400_000, assigneeMembershipIds: [adminMembershipId], priority: "medium" });
 
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeOneTime, { companyId, taskId });
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId });
     await t.withIdentity(identity("admin")).mutation(api.tasks.addComment, { companyId, taskType: "one_time", taskId, body: "Looks good." });
 
     const activity = await t.withIdentity(identity("admin")).query(api.tasks.listActivity, { companyId, taskType: "one_time", taskId, limit: 10 });
@@ -586,7 +584,7 @@ describe("production permission and validation fixes", () => {
     expect(task?.time).toBeUndefined();
 
     // Completing and then uncompleting clears completedAt and completedByMembershipId
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeOneTime, { companyId, taskId });
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId });
     const completedTask = await t.run(async (ctx) => await ctx.db.get(taskId));
     expect(completedTask?.completedAt).toBeTypeOf("number");
     expect(completedTask?.completedByMembershipId).toBeDefined();
@@ -766,112 +764,6 @@ describe("production permission and validation fixes", () => {
     });
     expect(criticalPriority.page).toHaveLength(1);
     expect(criticalPriority.page[0].title).toBe("Generic Task 244");
-
-    // Test personalFilterOptions returns assigned options
-    const personalOpts = await admin.query(api.tasks.personalFilterOptions, {
-      companyId,
-      kind: "one_time",
-    });
-    expect(personalOpts.values).toContain("high");
-    expect(personalOpts.values).toContain("critical");
-    expect(personalOpts.values).toContain("low");
-  });
-
-  test("migrateTaskCodes backfills 4-digit JD and OT tasks to 3-digit format", async () => {
-    const { t, companyId, adminMembershipId } = await seedCompany();
-    const now = Date.now();
-
-    const [jd1, jd42, jd100, jdAlready] = await t.run(async (ctx) => {
-      const base = { companyId, title: "JD", recurrence: "daily" as const, cycleStartedAt: now, status: "due" as const, assigneeMembershipIds: [adminMembershipId], createdByMembershipId: adminMembershipId, createdAt: now, updatedAt: now };
-      const id1 = await ctx.db.insert("jdTasks", { ...base, reference: "JD-0001" });
-      const id42 = await ctx.db.insert("jdTasks", { ...base, reference: "JD-0042" });
-      const id100 = await ctx.db.insert("jdTasks", { ...base, reference: "JD-0100" });
-      const idAlready = await ctx.db.insert("jdTasks", { ...base, reference: "JD-002" });
-      return [id1, id42, id100, idAlready];
-    });
-
-    const [ot1, ot42, tsk4digit, tskAlready] = await t.run(async (ctx) => {
-      const base = { companyId, title: "OT", priority: "medium" as const, status: "due" as const, assigneeMembershipIds: [adminMembershipId], createdByMembershipId: adminMembershipId, createdAt: now, updatedAt: now };
-      const id1 = await ctx.db.insert("oneTimeTasks", { ...base, reference: "OT-0001" });
-      const id42 = await ctx.db.insert("oneTimeTasks", { ...base, reference: "OT-0042" });
-      const id4digit = await ctx.db.insert("oneTimeTasks", { ...base, reference: "TSK-0003" });
-      const idAlready = await ctx.db.insert("oneTimeTasks", { ...base, reference: "TSK-005" });
-      return [id1, id42, id4digit, idAlready];
-    });
-
-    // 1. Dry run should report changes without applying
-    const dryResult = await t.action(internal.tasks.migrateTaskCodes, { companyId, dryRun: true });
-    expect(dryResult).toEqual({ dryRun: true, jdMigrated: 3, oneTimeMigrated: 3, totalMigrated: 6 });
-
-    await t.run(async (ctx) => {
-      expect((await ctx.db.get(jd1))?.reference).toBe("JD-0001");
-      expect((await ctx.db.get(ot1))?.reference).toBe("OT-0001");
-    });
-
-    // 2. Real migration applies all changes
-    const realResult = await t.action(internal.tasks.migrateTaskCodes, { companyId, dryRun: false });
-    expect(realResult).toEqual({ dryRun: false, jdMigrated: 3, oneTimeMigrated: 3, totalMigrated: 6 });
-
-    await t.run(async (ctx) => {
-      expect((await ctx.db.get(jd1))?.reference).toBe("JD-001");
-      expect((await ctx.db.get(jd42))?.reference).toBe("JD-042");
-      expect((await ctx.db.get(jd100))?.reference).toBe("JD-100");
-      expect((await ctx.db.get(jdAlready))?.reference).toBe("JD-002");
-
-      expect((await ctx.db.get(ot1))?.reference).toBe("TSK-001");
-      expect((await ctx.db.get(ot42))?.reference).toBe("TSK-042");
-      expect((await ctx.db.get(tsk4digit))?.reference).toBe("TSK-003");
-      expect((await ctx.db.get(tskAlready))?.reference).toBe("TSK-005");
-    });
-
-    // 3. Second run is idempotent
-    const rerun = await t.action(internal.tasks.migrateTaskCodes, { companyId, dryRun: false });
-    expect(rerun).toEqual({ dryRun: false, jdMigrated: 0, oneTimeMigrated: 0, totalMigrated: 0 });
-  });
-
-  test("migrateTaskCodes throws an error on reference collision", async () => {
-    const { t, companyId, adminMembershipId } = await seedCompany();
-    const now = Date.now();
-    await t.run(async (ctx) => {
-      const base = { companyId, title: "JD", recurrence: "daily" as const, cycleStartedAt: now, status: "due" as const, assigneeMembershipIds: [adminMembershipId], createdByMembershipId: adminMembershipId, createdAt: now, updatedAt: now };
-      await ctx.db.insert("jdTasks", { ...base, reference: "JD-0001" });
-      await ctx.db.insert("jdTasks", { ...base, reference: "JD-001" });
-    });
-
-    await expect(t.action(internal.tasks.migrateTaskCodes, { companyId, dryRun: false })).rejects.toThrow("target reference already exists");
-  });
-
-  test("migrateTaskCodes detects normalized collisions during dry run across batches and prevents partial migration", async () => {
-    const { t, companyId, adminMembershipId } = await seedCompany();
-    const now = Date.now();
-    const [id1, id2] = await t.run(async (ctx) => {
-      const base = { companyId, title: "JD", recurrence: "daily" as const, cycleStartedAt: now, status: "due" as const, assigneeMembershipIds: [adminMembershipId], createdByMembershipId: adminMembershipId, createdAt: now, updatedAt: now };
-      const first = await ctx.db.insert("jdTasks", { ...base, reference: "JD-0001" });
-      const second = await ctx.db.insert("jdTasks", { ...base, reference: "JD-00001" });
-      return [first, second];
-    });
-
-    // 1. Dry run with batchSize: 1 must fail and detect the collision instead of falsely reporting migratable
-    await expect(
-      t.action(internal.tasks.migrateTaskCodes, { companyId, dryRun: true, batchSize: 1 })
-    ).rejects.toThrow("target reference already exists");
-
-    // Verify neither task was touched by dry run
-    await t.run(async (ctx) => {
-      expect((await ctx.db.get(id1))?.reference).toBe("JD-0001");
-      expect((await ctx.db.get(id2))?.reference).toBe("JD-00001");
-    });
-
-    // 2. Real migration with batchSize: 1 preflights and aborts before any writes, preventing partial migration
-    await expect(
-      t.action(internal.tasks.migrateTaskCodes, { companyId, dryRun: false, batchSize: 1 })
-    ).rejects.toThrow("target reference already exists");
-
-    // Verify neither task was mutated (no partial migration of JD-0001)
-    await t.run(async (ctx) => {
-      expect((await ctx.db.get(id1))?.reference).toBe("JD-0001");
-      expect((await ctx.db.get(id2))?.reference).toBe("JD-00001");
-    });
   });
 
   test("sops.update atomically updates text and scope, and rolls back on failure", async () => {

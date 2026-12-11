@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 import { ConvexError } from "convex/values";
-import type { Doc, Id, TableNames } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
   defaultRoleNames,
@@ -10,7 +10,6 @@ import {
   type Capability,
 } from "../src/lib/permissions";
 import { isPlatformAdmin } from "../src/lib/platform-admin";
-import { normalizeEmail } from "./validation";
 import { DEFAULT_QUERY_LIMIT, takeWithOverflow } from "./queryLimits";
 
 type Ctx = MutationCtx | QueryCtx;
@@ -34,22 +33,10 @@ export type CompanyAuthContext = {
   capabilities: Set<Capability>;
 };
 
-export function isPlatformAdminSubject(subject?: string | null) {
-  return isPlatformAdmin(subject);
-}
-
 export function assertPlatformAdmin(identity: UserIdentity | null | undefined) {
-  if (!identity || !isPlatformAdminSubject(identity.subject)) {
+  if (!identity || !isPlatformAdmin(identity.subject)) {
     throw new ConvexError("You do not have access to this.");
   }
-}
-
-// Deprecated email check - preserved only for safe closed fallback
-export function isPlatformAdminEmail() {
-  return false;
-}
-export function assertPlatformAdminEmail() {
-  throw new ConvexError("You do not have access to this.");
 }
 
 export async function currentUser(ctx: Ctx) {
@@ -117,35 +104,6 @@ export async function ensureDefaultRoles(ctx: MutationCtx, companyId: Id<"compan
   }
 }
 
-export function cleanNamePart(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-export function nameFields(firstName: string, secondName: string) {
-  const cleanSecondName = secondName.trim();
-  return cleanSecondName ? { firstName, secondName: cleanSecondName } : { firstName };
-}
-
-export function namesFromIdentity(identity: UserIdentity, email: string) {
-  return nameFields(
-    cleanNamePart(identity.givenName) || cleanNamePart(identity.name) || email,
-    cleanNamePart(identity.familyName)
-  );
-}
-
-export function namesForExistingUser(
-  existing: { firstName?: unknown; secondName?: unknown },
-  identity: UserIdentity,
-  email: string
-) {
-  const names = namesFromIdentity(identity, email);
-  const firstName =
-    typeof existing.firstName === "string" ? cleanNamePart(existing.firstName) || email : names.firstName;
-  const secondName =
-    typeof existing.secondName === "string" ? cleanNamePart(existing.secondName) : names.secondName ?? "";
-  return nameFields(firstName, secondName);
-}
-
 export function memberFirstName(
   membership: { firstName?: string } | null | undefined,
   user: { firstName: string; email: string }
@@ -202,45 +160,6 @@ export async function assertRoleManagerRemains(
   throw new ConvexError("At least one active member must be able to manage roles.");
 }
 
-export async function currentOrCreateUser(ctx: MutationCtx) {
-  const identity = await ctx.auth.getUserIdentity();
-  if (!identity) throw new ConvexError("Please sign in.");
-  const email = identity.email ? normalizeEmail(identity.email) : null;
-  if (!email) throw new ConvexError("Authenticated email is required.");
-  const imageUrl = identity.pictureUrl;
-  const now = Date.now();
-  const existing = await ctx.db
-    .query("appUsers")
-    .withIndex("by_subject", (q) => q.eq("clerkSubject", identity.tokenIdentifier))
-    .unique();
-  if (existing) {
-    const names = namesForExistingUser(existing, identity, email);
-    await ctx.db.replace(existing._id, {
-      clerkSubject: existing.clerkSubject,
-      email,
-      ...names,
-      imageUrl,
-      createdAt: existing.createdAt,
-      updatedAt: now,
-    });
-    const user = await ctx.db.get(existing._id);
-    if (!user) throw new ConvexError("Could not update your profile.");
-    return { identity, user };
-  }
-  const names = namesFromIdentity(identity, email);
-  const userId = await ctx.db.insert("appUsers", {
-    clerkSubject: identity.tokenIdentifier,
-    email,
-    ...names,
-    imageUrl,
-    createdAt: now,
-    updatedAt: now,
-  });
-  const user = await ctx.db.get(userId);
-  if (!user) throw new ConvexError("Could not create your profile.");
-  return { identity, user };
-}
-
 export async function requireCompanyAccess(
   ctx: Ctx,
   companyId: Id<"companies">
@@ -257,17 +176,6 @@ export async function requireCompanyAccess(
   return { identity, user, company, membership, capabilities: caps };
 }
 
-export async function requireMembership(ctx: Ctx, companyId: Id<"companies">) {
-  const auth = await requireCompanyAccess(ctx, companyId);
-  return {
-    user: auth.user,
-    membership: auth.membership,
-    company: auth.company,
-    capabilities: auth.capabilities,
-    identity: auth.identity,
-  };
-}
-
 export async function requireCapability(ctx: Ctx, companyId: Id<"companies">, capability: Capability) {
   const auth = await requireCompanyAccess(ctx, companyId);
   if (!auth.capabilities.has(capability)) throw new ConvexError("You do not have access to do that.");
@@ -277,20 +185,6 @@ export async function requireCapability(ctx: Ctx, companyId: Id<"companies">, ca
 /** Same check as requireCapability against capabilities the caller already resolved. */
 export function assertCapability(caps: Set<Capability>, capability: Capability) {
   if (!caps.has(capability)) throw new ConvexError("You do not have access to do that.");
-}
-
-export async function assertCompanyDocument<Table extends TableNames>(
-  ctx: Ctx,
-  companyId: Id<"companies">,
-  table: Table,
-  id: Id<Table>,
-  notFoundMessage = "Resource not found."
-): Promise<Doc<Table>> {
-  const doc = await ctx.db.get(id);
-  if (!doc || (doc as any).companyId !== companyId) {
-    throw new ConvexError(notFoundMessage);
-  }
-  return doc;
 }
 
 async function addActiveMembership(

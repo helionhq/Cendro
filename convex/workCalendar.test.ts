@@ -194,7 +194,7 @@ describe("JD tasks on a work calendar", () => {
     const taskId = await t.withIdentity(identity("admin")).mutation(api.tasks.createJd, { companyId, title: "Weekly review", description: "", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
 
     vi.setSystemTime(utc(2026, 1, 26, 12));
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeJd, { companyId, taskId });
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
     const completions = await t.run(async (ctx) =>
       await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect()
     );
@@ -220,7 +220,7 @@ describe("JD tasks on a work calendar", () => {
     expect(detail.task.state.currentCycleStart).toBe(utc(2026, 1, 19));
     expect(detail.task.state.dueAt).toBe(utc(2026, 2, 17));
 
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeJd, { companyId, taskId });
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
     const completions = await t.run(async (ctx) =>
       await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect()
     );
@@ -252,7 +252,7 @@ describe("JD tasks on a work calendar", () => {
     const { t, companyId, adminMembershipId } = await seedCompany();
     const admin = t.withIdentity(identity("admin"));
     const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Completed weekly review", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
-    await admin.mutation(api.tasks.completeJd, { companyId, taskId });
+    await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
 
     // Sunday June 7 is off, so the completion stores Monday's deadline.
     vi.setSystemTime(utc(2026, 6, 8, 12));
@@ -261,7 +261,7 @@ describe("JD tasks on a work calendar", () => {
     vi.setSystemTime(utc(2026, 6, 10, 12));
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-    expect(await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId })).toEqual([]);
+    expect(await missedCycleStarts(t, taskId)).toEqual([]);
     const completions = await t.run(async (ctx) => await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect());
     expect(completions).toMatchObject([{ cycleStart: utc(2026, 6, 1), cycleEnd: utc(2026, 6, 9), retiredAt: utc(2026, 6, 8, 12) }]);
   });
@@ -271,7 +271,7 @@ describe("JD tasks on a work calendar", () => {
     const { t, companyId, adminMembershipId } = await seedCompany();
     const admin = t.withIdentity(identity("admin"));
     const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Repeated weekly grid", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
-    await admin.mutation(api.tasks.completeJd, { companyId, taskId });
+    await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
     vi.setSystemTime(utc(2026, 6, 2, 13));
     await admin.mutation(api.tasks.updateJdFields, { companyId, taskId, recurrence: "monthly" });
     vi.setSystemTime(utc(2026, 6, 3, 12));
@@ -282,7 +282,7 @@ describe("JD tasks on a work calendar", () => {
     vi.setSystemTime(utc(2026, 6, 9, 12));
     await admin.mutation(api.tasks.updateJdFields, { companyId, taskId, recurrence: "monthly" });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    expect(await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId })).toMatchObject([
+    expect(await t.run((ctx) => ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect())).toMatchObject([
       { cycleStart: utc(2026, 6, 1), cycleEnd: utc(2026, 6, 9), status: "missed" },
     ]);
   });
@@ -396,7 +396,7 @@ describe("JD tasks on a work calendar", () => {
     const taskId = await t.withIdentity(identity("admin")).mutation(api.tasks.createJd, { companyId, title: "Daily check", description: "", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
 
     vi.setSystemTime(utc(2026, 1, 4, 12));
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeJd, { companyId, taskId });
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
 
     // On the skipped Sunday, the effective current occurrence is Monday's, so
     // the completion is recorded against that cycle start.

@@ -168,7 +168,7 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
     const taskId = await admin.mutation(api.tasks.createOneTime, { companyId, title: "Filed", dueDate: Date.now() + 86_400_000, priority: "medium", assigneeMembershipIds: [adminMembershipId] });
-    await admin.mutation(api.tasks.completeOneTime, { companyId, taskId });
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId });
     const task = await admin.query(api.tasks.getOneTime, { companyId, taskId });
     const oneTimeDraft = { ...draft(), rowKey: "One-Time Tasks:2", sourceSheet: "One-Time Tasks", kind: "one_time" as const, reference: task.task.reference, title: "Filed", recurrence: null, dueDate: Date.now() - 86_400_000, priority: "critical" as const, status: "completed" as const, presentFields: ["reference", "dueDate", "priority", "status"] as ("reference" | "dueDate" | "priority" | "status")[], rawAssigneeText: "", assigneeEmails: [] };
     await commitImport(admin, {
@@ -409,7 +409,7 @@ describe("task import backend", () => {
     expect(rescheduled.task.state).toMatchObject({ rawStatus: "due", isOverdue: false });
     expect(rescheduled.task.overdueAt).toBeUndefined();
     // Imported status is still ignored; rescheduling only removes the overdue overlay.
-    await expect(admin.mutation(api.tasks.completeOneTime, { companyId, taskId })).resolves.toBeNull();
+    await expect(admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId })).resolves.toBeNull();
   });
 
   test("imports never change one-time task status or log status_changed", async () => {
@@ -539,7 +539,7 @@ describe("task import backend", () => {
     expect(created.confirmerMembershipId).toBe(managerMembershipId);
 
     // The submission waits on the imported confirmer.
-    await employee.mutation(api.tasks.completeJd, { companyId, taskId: created._id });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId: created._id });
     const pending = async () => await t.run(async (ctx) => await ctx.db.query("taskConfirmationRequests").withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", "jd").eq("taskId", created._id)).first());
     expect((await pending())?.confirmerMembershipId).toBe(managerMembershipId);
 
@@ -980,7 +980,7 @@ describe("task import backend", () => {
 
   test("user cannot update a task outside their permissions or use an existing task code outside their permissions", async () => {
     const t = convexTest(schema, modules);
-    const { companyId, managerMembershipId, empAMembershipId, empBMembershipId, jdTaskBId } = await t.run(async (ctx) => {
+    const { companyId, empAMembershipId, empBMembershipId, jdTaskBId } = await t.run(async (ctx) => {
       const now = Date.now();
       const companyId = await ctx.db.insert("companies", { name: "Branch Corp", createdAt: now });
       const adminUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|admin", email: "admin@example.com", firstName: "Admin", createdAt: now, updatedAt: now });
@@ -1054,7 +1054,7 @@ describe("task import backend", () => {
 
   test("user cannot assign a task to someone outside their assignable scope", async () => {
     const t = convexTest(schema, modules);
-    const { companyId, managerMembershipId, empAMembershipId, empBMembershipId } = await t.run(async (ctx) => {
+    const { companyId } = await t.run(async (ctx) => {
       const now = Date.now();
       const companyId = await ctx.db.insert("companies", { name: "Branch Scope Corp", createdAt: now });
       const managerUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|mgr", email: "mgr@example.com", firstName: "Mgr", createdAt: now, updatedAt: now });

@@ -49,20 +49,8 @@ const priorityRanks = new Map<string, number>([
 ]);
 
 const customOrderKeyPattern = /^(?:0|-[1-9]\d*|[1-9]\d*)\/[1-9]\d*$/;
-const customOrderKeyGap = 1_024n;
-export const taskListOrderKeyMaxLength = 512;
 
-type ParsedCustomOrderKey = {
-  numerator: bigint;
-  denominator: bigint;
-};
-
-export type TaskListOrderKeyUpdate = {
-  taskId: string;
-  orderKey: string;
-};
-
-class TaskListOrderRebalanceRequired extends Error {}
+type ParsedCustomOrderKey = { numerator: bigint; denominator: bigint };
 
 function normalizedText(value: string | null | undefined) {
   const text = value?.trim();
@@ -137,27 +125,8 @@ function numberValue(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function greatestCommonDivisor(left: bigint, right: bigint) {
-  let a = left < 0n ? -left : left;
-  let b = right < 0n ? -right : right;
-  while (b !== 0n) {
-    const remainder = a % b;
-    a = b;
-    b = remainder;
-  }
-  return a;
-}
-
-function formatCustomOrderKey(numerator: bigint, denominator: bigint) {
-  if (denominator <= 0n) throw new Error("A custom task order key needs a positive denominator.");
-  const divisor = greatestCommonDivisor(numerator, denominator);
-  const key = `${numerator / divisor}/${denominator / divisor}`;
-  if (key.length > taskListOrderKeyMaxLength) throw new TaskListOrderRebalanceRequired();
-  return key;
-}
-
-function parseCustomOrderKey(value: string): ParsedCustomOrderKey | null {
-  if (!customOrderKeyPattern.test(value)) return null;
+function parseCustomOrderKey(value: string | undefined): ParsedCustomOrderKey | null {
+  if (!value || !customOrderKeyPattern.test(value)) return null;
   const [numerator, denominator] = value.split("/");
   try {
     return { numerator: BigInt(numerator), denominator: BigInt(denominator) };
@@ -169,94 +138,6 @@ function parseCustomOrderKey(value: string): ParsedCustomOrderKey | null {
 function compareCustomOrderKeys(left: ParsedCustomOrderKey, right: ParsedCustomOrderKey) {
   const difference = left.numerator * right.denominator - right.numerator * left.denominator;
   return difference < 0n ? -1 : difference > 0n ? 1 : 0;
-}
-
-function customOrderKeyAt(position: number) {
-  if (!Number.isSafeInteger(position) || position < 0) {
-    throw new Error("A custom task order position must be a non-negative safe integer.");
-  }
-  return formatCustomOrderKey(BigInt(position) * customOrderKeyGap, 1n);
-}
-
-function restoreTaskListCustomOrderBase<TRow extends TaskListOrderingRow>(
-  rows: readonly TRow[],
-  taskType: TaskListTaskType,
-  customOrder: readonly string[] | null | undefined,
-) {
-  return restoreListCustomOrder(rows, customOrder, sortTaskListRows(rows, taskType, { mode: "default" }));
-}
-
-export function taskListCustomOrderKeys<TRow extends TaskListOrderingRow>(
-  rows: readonly TRow[],
-  taskType: TaskListTaskType,
-  customOrder: readonly string[] | null | undefined,
-  persistedKeys?: ReadonlyMap<string, string>,
-) {
-  const keys = new Map<string, string>();
-  for (const [index, row] of restoreTaskListCustomOrderBase(rows, taskType, customOrder).entries()) {
-    const persistedKey = persistedKeys?.get(row._id);
-    keys.set(row._id, persistedKey && parseCustomOrderKey(persistedKey) ? persistedKey : customOrderKeyAt(index));
-  }
-  return keys;
-}
-
-export function taskListOrderKeyBetween(
-  before: string | null | undefined,
-  after: string | null | undefined,
-) {
-  const previous = before ? parseCustomOrderKey(before) : null;
-  const next = after ? parseCustomOrderKey(after) : null;
-  if (before && !previous) throw new Error("The preceding custom task order key is invalid.");
-  if (after && !next) throw new Error("The following custom task order key is invalid.");
-  if (previous && next && compareCustomOrderKeys(previous, next) >= 0) {
-    throw new Error("The custom task order keys are not ordered.");
-  }
-  if (!previous && !next) return formatCustomOrderKey(0n, 1n);
-  if (!previous && next) {
-    return formatCustomOrderKey(next.numerator - customOrderKeyGap * next.denominator, next.denominator);
-  }
-  if (previous && !next) {
-    return formatCustomOrderKey(previous.numerator + customOrderKeyGap * previous.denominator, previous.denominator);
-  }
-  return formatCustomOrderKey(
-    previous!.numerator * next!.denominator + next!.numerator * previous!.denominator,
-    2n * previous!.denominator * next!.denominator,
-  );
-}
-
-export function taskListOrderPositionForMove(
-  orderedIds: readonly string[],
-  sourceId: string,
-  orderKeys: ReadonlyMap<string, string>,
-) {
-  const sourceIndex = orderedIds.indexOf(sourceId);
-  if (sourceIndex < 0) throw new Error("The task is not in the custom task order.");
-  if (new Set(orderedIds).size !== orderedIds.length) throw new Error("The custom task order contains duplicate tasks.");
-
-  const beforeId = orderedIds[sourceIndex - 1];
-  const afterId = orderedIds[sourceIndex + 1];
-  const beforeKey = beforeId ? orderKeys.get(beforeId) : null;
-  const afterKey = afterId ? orderKeys.get(afterId) : null;
-  if ((beforeId && !beforeKey) || (afterId && !afterKey)) {
-    throw new Error("Could not calculate a position for this task. Refresh and try again.");
-  }
-
-  try {
-    return {
-      orderKey: taskListOrderKeyBetween(beforeKey, afterKey),
-      rebalancedOrderKeys: null,
-    };
-  } catch (error) {
-    if (!(error instanceof TaskListOrderRebalanceRequired)) throw error;
-    const rebalancedOrderKeys = orderedIds.map((taskId, index) => ({
-      taskId,
-      orderKey: customOrderKeyAt(index),
-    }));
-    return {
-      orderKey: rebalancedOrderKeys[sourceIndex].orderKey,
-      rebalancedOrderKeys,
-    };
-  }
 }
 
 export function compareTaskListRows(
@@ -322,28 +203,21 @@ export function sortTaskListRows<TRow extends TaskListOrderingRow>(
   return [...rows].sort((a, b) => compareTaskListRows(taskType, sort, a, b));
 }
 
+// Legacy preferences (orderFormat !== "vector") still carry per-task fractional
+// keys; rows without one keep their default-order slot.
 export function restoreTaskListCustomOrder<TRow extends TaskListOrderingRow>(
   rows: readonly TRow[],
   taskType: TaskListTaskType,
   customOrder: readonly string[] | null | undefined,
   persistedKeys?: ReadonlyMap<string, string>,
 ) {
-  const baseOrder = restoreTaskListCustomOrderBase(rows, taskType, customOrder);
+  const baseOrder = restoreListCustomOrder(rows, customOrder, sortTaskListRows(rows, taskType, { mode: "default" }));
   if (!persistedKeys?.size) return baseOrder;
-
-  const baseIndexById = new Map(baseOrder.map((row, index) => [row._id, index]));
-  const keys = taskListCustomOrderKeys(rows, taskType, customOrder, persistedKeys);
-  const parsedKeys = new Map(
-    Array.from(keys, ([id, key]) => [id, parseCustomOrderKey(key)]),
-  );
-
-  return [...baseOrder].sort((left, right) => {
-    const leftKey = parsedKeys.get(left._id);
-    const rightKey = parsedKeys.get(right._id);
-    if (leftKey && rightKey) {
-      const compared = compareCustomOrderKeys(leftKey, rightKey);
-      if (compared !== 0) return compared;
-    }
-    return (baseIndexById.get(left._id) ?? 0) - (baseIndexById.get(right._id) ?? 0);
-  });
+  const position = new Map(baseOrder.map((row, index) => [row._id, index]));
+  const key = new Map(baseOrder.map((row, index) => [
+    row._id,
+    parseCustomOrderKey(persistedKeys.get(row._id)) ?? { numerator: BigInt(index) * 1024n, denominator: 1n },
+  ]));
+  return [...baseOrder].sort((left, right) =>
+    compareCustomOrderKeys(key.get(left._id)!, key.get(right._id)!) || position.get(left._id)! - position.get(right._id)!);
 }

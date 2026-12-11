@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { internalQuery, query } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
-import { assertRoleManagerRemains, currentOrCreateUser, ensureDefaultRoles, roleDocByName } from "./permissions";
+import { assertRoleManagerRemains, ensureDefaultRoles, roleDocByName } from "./permissions";
+import { upsertCurrentUser } from "./users";
 
 export const preview = query({
   args: { token: v.string() },
@@ -21,7 +22,9 @@ export const accept = mutation({
   args: { token: v.string() },
   returns: v.object({ companyId: v.id("companies") }),
   handler: async (ctx, args) => {
-    const { user, identity } = await currentOrCreateUser(ctx);
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new ConvexError("Please sign in.");
+    const user = await upsertCurrentUser(ctx, identity);
     if (identity.emailVerified !== true) {
       throw new ConvexError("Email verification is required to accept an invitation.");
     }

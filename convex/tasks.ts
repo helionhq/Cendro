@@ -1,12 +1,12 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentJdCycle, defaultTimeZone, nextJdCycleStart, type JdRecurrence } from "./taskCycles";
 import { effectiveCurrentJdCycle, elapsedJdOccurrences, loadWorkCalendar, occurrenceDeadline, type WorkCalendar } from "./workCalendar";
-import { activeCompanyMembershipIds, assertCanAssign, assertCanChangeTaskConfirmer, assertCanDeleteTask, assertCanUpdateTask, canViewTask, getManagedMembershipIds, hasAllManagedMemberships, hasAnyManagedMembership, canConfirmTasks, managerMembershipIdsOf, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireMembership, roleNameCapabilities, scanManagedMembershipIds, scopedMembershipIds } from "./permissions";
+import { activeCompanyMembershipIds, assertCanAssign, assertCanChangeTaskConfirmer, assertCanDeleteTask, assertCanUpdateTask, canViewTask, getManagedMembershipIds, hasAllManagedMemberships, hasAnyManagedMembership, canConfirmTasks, managerMembershipIdsOf, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireCompanyAccess, roleNameCapabilities, scanManagedMembershipIds, scopedMembershipIds } from "./permissions";
 import { defaultRoleNames, type Capability } from "../src/lib/permissions";
 import { nonEmpty } from "./validation";
 import {
@@ -58,13 +58,11 @@ const statusValidator = v.union(v.literal("due"), v.literal("in_progress"), v.li
 const jdFrequencyFilterValidator = v.union(v.literal("all"), v.literal("daily"), v.literal("every_other_day"), v.literal("weekly"), v.literal("semimonthly"), v.literal("monthly"), v.literal("quarterly"), v.literal("semiannually"), v.literal("annually"));
 const TASK_LIST_ORDER_LIMIT = 2_000;
 const TASK_LIST_ORDER_MAX_SERIALIZED_BYTES = 128 * 1024;
-const TASK_LIST_ORDER_KEY_MAX_LENGTH = 512;
 const ASSIGNABLE_USER_INITIAL_LIMIT = DEFAULT_QUERY_LIMIT;
 const ASSIGNABLE_USER_SEARCH_MIN_LENGTH = 3;
 const ASSIGNABLE_USER_SEARCH_SCAN_LIMIT = 1_000;
 const ASSIGNABLE_USER_SEARCH_RESULT_LIMIT = 50;
 const ASSIGNABLE_USER_SEARCH_USER_BATCH_SIZE = 50;
-const taskListOrderKeyPattern = /^(?:0|-[1-9]\d*|[1-9]\d*)\/[1-9]\d*$/;
 function statusLabel(status: TaskStatus | "overdue") { return status === "due" ? "Pending" : status === "in_progress" ? "In Progress" : status === "completed" ? "Completed" : status === "awaiting_confirmation" ? "Awaiting confirmation" : "Overdue"; }
 function cleanOptionalText(value?: string) { const text = value?.trim(); return text ? text : undefined; }
 function cleanOptionalQuantity(value?: number) { return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined; }
@@ -84,7 +82,7 @@ async function enrich(ctx: Ctx, ids: Id<"companyMemberships">[]) {
 }
 
 async function taskVisibilityAuth(ctx: Ctx, companyId: Id<"companies">, membership: Doc<"companyMemberships">, precomputedCaps?: Set<Capability>): Promise<TaskVisibilityAuth> {
-  // Callers that already resolved access through requireMembership /
+  // Callers that already resolved access through requireCompanyAccess /
   // requireCapability pass the same set instead of re-reading the role doc.
   const caps = precomputedCaps ?? (await membershipCapabilities(ctx, membership));
   let scope: Promise<{ ids: Set<Id<"companyMemberships">>; complete: boolean }> | undefined;
@@ -663,12 +661,6 @@ function assertTaskListOrderInput(orderedIds: string[]) {
   }
 }
 
-function assertTaskListOrderKey(orderKey: string) {
-  if (orderKey.length > TASK_LIST_ORDER_KEY_MAX_LENGTH || !taskListOrderKeyPattern.test(orderKey)) {
-    throw new ConvexError("Task list order position is invalid.");
-  }
-}
-
 async function validateTaskListOrder(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -721,64 +713,6 @@ async function validateTaskListOrder(
   return normalized;
 }
 
-async function applyTaskListOrderKeyUpdates(
-  ctx: MutationCtx,
-  companyId: Id<"companies">,
-  membership: Doc<"companyMemberships">,
-  taskType: TaskKind,
-  orderKeyUpdates: { taskId: string; orderKey: string }[],
-  now: number,
-  caps?: Set<Capability>,
-) {
-  const tasks = taskType === "jd"
-    ? await validateTaskListOrder(ctx, companyId, membership, "jd", orderKeyUpdates.map(({ taskId }) => taskId), caps)
-    : await validateTaskListOrder(ctx, companyId, membership, "one_time", orderKeyUpdates.map(({ taskId }) => taskId), caps);
-  const taskIds = tasks.map((task) => task._id);
-  const entries = await ctx.db
-    .query("taskListOrderEntries")
-    .withIndex("by_companyId_and_membershipId_and_taskType_and_taskId", (q) =>
-      q.eq("companyId", companyId).eq("membershipId", membership._id).eq("taskType", taskType),
-    )
-    .take(TASK_LIST_ORDER_LIMIT + 1);
-  const entryByTaskId = new Map(entries.map((entry) => [entry.taskId, entry]));
-  const missingEntryCount = taskIds.filter((taskId) => !entryByTaskId.has(taskId)).length;
-  if (entries.length + missingEntryCount > TASK_LIST_ORDER_LIMIT) {
-    throw new ConvexError("Task list order is too large to save.");
-  }
-
-  // This only supports older clients, but a full legacy rebalance can contain 2,000 writes.
-  for (let start = 0; start < taskIds.length; start += 100) {
-    const writes: Promise<unknown>[] = [];
-    for (let index = start; index < Math.min(start + 100, taskIds.length); index += 1) {
-      const taskId = taskIds[index];
-      const { orderKey } = orderKeyUpdates[index];
-      const entry = entryByTaskId.get(taskId);
-      if (entry) {
-        writes.push(ctx.db.patch(entry._id, { orderKey, updatedAt: now }));
-      } else if (taskType === "jd") {
-        writes.push(ctx.db.insert("taskListOrderEntries", {
-          companyId,
-          membershipId: membership._id,
-          taskType: "jd",
-          taskId: taskId as Id<"jdTasks">,
-          orderKey,
-          updatedAt: now,
-        }));
-      } else {
-        writes.push(ctx.db.insert("taskListOrderEntries", {
-          companyId,
-          membershipId: membership._id,
-          taskType: "one_time",
-          taskId: taskId as Id<"oneTimeTasks">,
-          orderKey,
-          updatedAt: now,
-        }));
-      }
-    }
-    await Promise.all(writes);
-  }
-}
-
 /** Loads every custom-order entry for the list in one indexed read instead of one lookup per row. */
 async function taskListOrderKeyMap(ctx: Ctx, companyId: Id<"companies">, membershipId: Id<"companyMemberships">, taskType: TaskKind) {
   const entries = await ctx.db
@@ -794,7 +728,7 @@ export const listJdRows = query({
   args: { companyId: v.id("companies"), search: v.optional(v.string()), frequency: v.optional(jdFrequencyFilterValidator), paused: v.optional(v.boolean()), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(v.any()),
   handler: async (ctx, args) => {
-    const { membership, company, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, company, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const [scoped, preference] = await Promise.all([
       displayScopedMembershipIds(ctx, args.companyId, auth, "tasks:jd:view:any"),
@@ -872,7 +806,7 @@ export const listOneTimeRows = query({
   args: { companyId: v.id("companies"), search: v.optional(v.string()), priority: v.optional(v.union(v.literal("all"), priorityValidator)), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(v.any()),
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const [scoped, preference] = await Promise.all([
       displayScopedMembershipIds(ctx, args.companyId, auth, "tasks:one_time:view:any"),
@@ -953,7 +887,7 @@ const paletteSearchArgs = { companyId: v.id("companies"), query: v.string() };
 async function paletteSearch(ctx: QueryCtx, args: { companyId: Id<"companies">; query: string }, kind: TaskKind) {
   const needle = args.query.trim();
   if (!paletteSearchInput(needle)) return { tasks: [], truncated: false };
-  const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
   const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
   const capabilityPrefix = kind === "jd" ? "tasks:jd" : "tasks:one_time";
   if (!["any", "managed", "self"].some((scope) => auth.caps.has(`${capabilityPrefix}:view:${scope}` as Capability))) {
@@ -989,7 +923,7 @@ export const getServerTime = mutation({
   args: { companyId: v.id("companies") },
   returns: v.number(),
   handler: async (ctx, args) => {
-    await requireMembership(ctx, args.companyId);
+    await requireCompanyAccess(ctx, args.companyId);
     return Date.now();
   },
 });
@@ -1001,7 +935,7 @@ export const getListPreference = query({
   },
   returns: taskListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
     return taskListPreferenceResult(args.taskType, preference);
   },
@@ -1013,7 +947,7 @@ export const getCustomView = query({
   args: { companyId: v.id("companies"), taskType: taskListTaskTypeValidator },
   returns: customViewResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     const view = await ctx.db.query("taskCustomViews")
       .withIndex("by_companyId_and_membershipId_and_taskType", (q) => q.eq("companyId", args.companyId).eq("membershipId", membership._id).eq("taskType", args.taskType))
       .unique();
@@ -1025,7 +959,7 @@ export const saveCustomView = mutation({
   args: { companyId: v.id("companies"), taskType: taskListTaskTypeValidator, orderedIds: v.array(v.string()), expectedRevision: v.number() },
   returns: customViewResultValidator,
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     assertTaskListOrderInput(args.orderedIds);
     const view = await ctx.db.query("taskCustomViews")
       .withIndex("by_companyId_and_membershipId_and_taskType", (q) => q.eq("companyId", args.companyId).eq("membershipId", membership._id).eq("taskType", args.taskType))
@@ -1057,7 +991,7 @@ export const setListSort = mutation({
   },
   returns: taskListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     assertTaskListSort(args.taskType, args.sort);
     const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
     assertExpectedPreferenceRevision(preference, args.expectedRevision);
@@ -1103,7 +1037,7 @@ export const saveListOrder = mutation({
   },
   returns: taskListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     assertTaskListOrderInput(args.orderedIds);
     const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
     assertExpectedPreferenceRevision(preference, args.expectedRevision);
@@ -1179,96 +1113,10 @@ export const cleanupLegacyListOrder = internalMutation({
   },
 });
 
-export const moveListOrderTask = mutation({
-  args: {
-    companyId: v.id("companies"),
-    taskType: taskListTaskTypeValidator,
-    taskId: v.string(),
-    orderKey: v.string(),
-    rebalancedOrderKeys: v.optional(v.array(v.object({ taskId: v.string(), orderKey: v.string() }))),
-    expectedRevision: v.number(),
-  },
-  returns: taskListPreferenceResultValidator,
-  handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
-    const orderKeyUpdates = args.rebalancedOrderKeys ?? [{ taskId: args.taskId, orderKey: args.orderKey }];
-    assertTaskListOrderInput(orderKeyUpdates.map(({ taskId }) => taskId));
-    for (const { orderKey } of orderKeyUpdates) assertTaskListOrderKey(orderKey);
-    if (!orderKeyUpdates.some(({ taskId, orderKey }) => taskId === args.taskId && orderKey === args.orderKey)) {
-      throw new ConvexError("Task list order position is invalid.");
-    }
-    const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
-    if (preference?.orderFormat === "vector") {
-      throw new ConvexError("Task ordering has been upgraded. Reload this page before reordering.");
-    }
-    assertExpectedPreferenceRevision(preference, args.expectedRevision);
-    const now = Date.now();
-    const revision = args.expectedRevision + 1;
-    let preferenceId: Id<"taskListPreferences">;
-
-    await applyTaskListOrderKeyUpdates(ctx, args.companyId, membership, args.taskType, orderKeyUpdates, now, capabilities);
-    if (args.taskType === "jd") {
-      if (preference) {
-        await ctx.db.patch(preference._id, { sort: { mode: "custom" }, revision, updatedAt: now });
-        preferenceId = preference._id;
-      } else {
-        preferenceId = await ctx.db.insert("taskListPreferences", {
-          companyId: args.companyId,
-          membershipId: membership._id,
-          taskType: "jd",
-          sort: { mode: "custom" },
-          revision,
-          updatedAt: now,
-        });
-      }
-    } else {
-      if (preference) {
-        await ctx.db.patch(preference._id, { sort: { mode: "custom" }, revision, updatedAt: now });
-        preferenceId = preference._id;
-      } else {
-        preferenceId = await ctx.db.insert("taskListPreferences", {
-          companyId: args.companyId,
-          membershipId: membership._id,
-          taskType: "one_time",
-          sort: { mode: "custom" },
-          revision,
-          updatedAt: now,
-        });
-      }
-    }
-
-    const saved = await ctx.db.get(preferenceId);
-    if (!saved) throw new ConvexError("Task list preference was not saved.");
-    return taskListPreferenceResult(args.taskType, saved);
-  },
-});
-
-export const personalFilterOptions = query({
-  args: { companyId: v.id("companies"), kind: v.union(v.literal("jd"), v.literal("one_time")) },
-  handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
-    if (args.kind === "jd") {
-      const tasks = await ctx.db.query("jdTasks").withIndex("by_companyId_and_pausedAt", (q) => q.eq("companyId", args.companyId).eq("pausedAt", undefined)).take(500);
-      const values = new Set<string>();
-      for (const t of tasks) {
-        if (t.pausedAt === undefined && t.assigneeMembershipIds.includes(membership._id)) values.add(t.recurrence);
-      }
-      return { values: Array.from(values) };
-    } else {
-      const tasks = await ctx.db.query("oneTimeTasks").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).take(500);
-      const values = new Set<string>();
-      for (const t of tasks) {
-        if (t.assigneeMembershipIds.includes(membership._id)) values.add(t.priority);
-      }
-      return { values: Array.from(values) };
-    }
-  },
-});
-
 export const getJd = query({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks") },
   handler: async (ctx, args) => {
-    const { membership, company, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, company, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "jd", auth))) throw new ConvexError("Task not found.");
@@ -1303,7 +1151,7 @@ export const createJd = mutation({
 export const updateJd = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), time: v.optional(v.string()), quantity: v.optional(v.number()), recurrence: recurrenceValidator, evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())), assigneeMembershipIds: v.array(v.id("companyMemberships")) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "jd", capabilities);
@@ -1368,7 +1216,7 @@ export const updateJdText = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), title: v.optional(v.string()), description: v.optional(v.string()), notes: v.optional(v.string()) },
   handler: async (ctx, args) => {
     if (args.title === undefined && args.description === undefined && args.notes === undefined) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "jd", capabilities);
@@ -1407,7 +1255,7 @@ export const updateJdFields = mutation({
   handler: async (ctx, args) => {
     const hasUpdate = args.title !== undefined || args.description !== undefined || args.notes !== undefined || args.time !== undefined || args.quantity !== undefined || args.recurrence !== undefined || args.evidenceRequired !== undefined || args.confirmerMembershipId !== undefined || args.assigneeMembershipIds !== undefined;
     if (!hasUpdate) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "jd", capabilities);
@@ -1479,7 +1327,7 @@ export const updateJdFields = mutation({
 });
 
 async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"jdTasks">, status: ManualStatus, note?: string, evidence?: EvidenceInput) {
-  const { membership, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanUpdateTaskStatus(ctx, companyId, membership, task, "jd", capabilities);
@@ -1631,22 +1479,6 @@ export async function transitionJdTaskActiveState(
 export const updateJdStatus = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), status: statusValidator, evidence: v.optional(evidenceInputValidator) },
   handler: async (ctx, args) => { await setJdStatus(ctx, args.companyId, args.taskId, args.status, undefined, args.evidence); return null; },
-});
-
-export const completeJd = mutation({
-  args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), note: v.optional(v.string()), evidence: v.optional(evidenceInputValidator) },
-  handler: async (ctx, args) => { await setJdStatus(ctx, args.companyId, args.taskId, "completed", args.note, args.evidence); return null; },
-});
-
-export const listJdCycleRecords = query({
-  args: { companyId: v.id("companies"), taskId: v.id("jdTasks") },
-  handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
-    const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
-    const task = await ctx.db.get(args.taskId);
-    if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "jd", auth))) throw new ConvexError("Task not found.");
-    return await ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", args.taskId)).order("desc").take(100);
-  },
 });
 
 /** Deferred per-task catch-up scheduled by interactive mutations. Idempotent. */
@@ -1867,7 +1699,7 @@ export const countMissedJdCycles = internalQuery({
 export const getOneTime = query({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "one_time", auth))) throw new ConvexError("Task not found.");
@@ -1901,7 +1733,7 @@ export const createOneTime = mutation({
 export const updateOneTime = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), dueDate: v.optional(v.number()), time: v.optional(v.string()), quantity: v.optional(v.number()), assigneeMembershipIds: v.array(v.id("companyMemberships")), priority: priorityValidator, evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -1954,7 +1786,7 @@ export const updateOneTimeText = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), title: v.optional(v.string()), description: v.optional(v.string()), notes: v.optional(v.string()) },
   handler: async (ctx, args) => {
     if (args.title === undefined && args.description === undefined && args.notes === undefined) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -1994,7 +1826,7 @@ export const updateOneTimeFields = mutation({
   handler: async (ctx, args) => {
     const hasUpdate = args.title !== undefined || args.description !== undefined || args.notes !== undefined || args.dueDate !== undefined || args.time !== undefined || args.quantity !== undefined || args.assigneeMembershipIds !== undefined || args.priority !== undefined || args.evidenceRequired !== undefined || args.confirmerMembershipId !== undefined;
     if (!hasUpdate) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -2056,7 +1888,7 @@ export const updateOneTimeFields = mutation({
 });
 
 async function setOneTimeStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"oneTimeTasks">, status: ManualStatus, evidence?: EvidenceInput) {
-  const { membership, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanUpdateTaskStatus(ctx, companyId, membership, task, "one_time", capabilities);
@@ -2148,11 +1980,6 @@ async function setOneTimeStatus(ctx: MutationCtx, companyId: Id<"companies">, ta
 export const updateOneTimeStatus = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), status: statusValidator, evidence: v.optional(evidenceInputValidator) },
   handler: async (ctx, args) => { await setOneTimeStatus(ctx, args.companyId, args.taskId, args.status, args.evidence); return null; },
-});
-
-export const completeOneTime = mutation({
-  args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), evidence: v.optional(evidenceInputValidator) },
-  handler: async (ctx, args) => { await setOneTimeStatus(ctx, args.companyId, args.taskId, "completed", args.evidence); return null; },
 });
 
 export const confirmTaskCompletion = mutation({
@@ -2266,7 +2093,7 @@ export const purgeTaskRelatedRows = internalMutation({
 });
 
 async function purgeJdTask(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"jdTasks">) {
-  const { membership, user, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, user, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanDeleteTask(ctx, companyId, membership, updateAuthTargets(task), "jd", capabilities);
@@ -2279,7 +2106,7 @@ async function purgeJdTask(ctx: MutationCtx, companyId: Id<"companies">, taskId:
 }
 
 async function purgeOneTimeTask(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"oneTimeTasks">) {
-  const { membership, user, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, user, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanDeleteTask(ctx, companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -2317,23 +2144,10 @@ export const deleteOneTimeBulk = mutation({
   },
 });
 
-export const listComments = query({
-  args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
-    const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
-    await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
-    const page = await ctx.db.query("taskComments").withIndex("by_task", (q) => q.eq("taskType", args.taskType).eq("taskId", args.taskId)).order("desc").paginate(args.paginationOpts);
-    const authors = await enrich(ctx, page.page.map((comment) => comment.authorMembershipId));
-    const authorById = new Map(authors.map((author) => [author.membership._id, author]));
-    return { ...page, page: page.page.map((comment) => ({ ...comment, author: authorById.get(comment.authorMembershipId) ?? null })) };
-  },
-});
-
 export const listActivity = query({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { normalized } = await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
     const limit = Math.min(Math.max(Math.floor(args.limit ?? 50), 1), 100);
@@ -2441,7 +2255,7 @@ export const bindUploadClaim = mutation({
 export const listAttachments = query({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { normalized } = await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
     const page = await ctx.db.query("taskAttachments").withIndex("by_task", (q) => q.eq("taskType", args.taskType).eq("taskId", normalized)).order("desc").paginate(args.paginationOpts);
@@ -2452,7 +2266,7 @@ export const listAttachments = query({
 export const deleteAttachment = mutation({
   args: { companyId: v.id("companies"), attachmentId: v.id("taskAttachments") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const attachment = await ctx.db.get(args.attachmentId);
     if (!attachment || attachment.companyId !== args.companyId) throw new ConvexError("Attachment not found.");
     const { task } = await getVisibleTask(ctx, args.companyId, membership, attachment.taskType, attachment.taskId, await taskVisibilityAuth(ctx, args.companyId, membership, capabilities));
@@ -2510,7 +2324,7 @@ async function requireEvidenceSubmission(
   taskType: TaskKind,
   taskId: string,
 ) {
-  const { membership, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, companyId);
   const normalized = taskType === "jd" ? ctx.db.normalizeId("jdTasks", taskId) : ctx.db.normalizeId("oneTimeTasks", taskId);
   if (!normalized) throw new ConvexError("Task not found.");
   const task = await ctx.db.get(normalized);
@@ -2543,7 +2357,7 @@ export const bindEvidenceUploadClaim = mutation({
 export const discardEvidenceUpload = mutation({
   args: { companyId: v.id("companies"), claimId: v.id("taskUploadClaims") },
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     await discardUploadClaim(ctx, args.companyId, membership._id, args.claimId);
     return null;
   },
@@ -2552,7 +2366,7 @@ export const discardEvidenceUpload = mutation({
 export const getTaskEvidence = query({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { task, normalized } = await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
     // Full history, newest first. Storage IDs never leave the server; clients
@@ -2610,7 +2424,7 @@ export const assignableUsers = query({
     search: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const prefix = args.kind === "jd" ? "tasks:jd" : "tasks:one_time";
     const canCreateOrUpdate = caps.has(`${prefix}:create` as any) || caps.has(`${prefix}:update:any` as any) || caps.has(`${prefix}:update:managed` as any) || caps.has(`${prefix}:update:self` as any);
     if (!canCreateOrUpdate) return { users: [], isTruncated: false };
@@ -2684,7 +2498,7 @@ export const assignableUsers = query({
 export const filterableAssignees = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const ids = await scopedMembershipIds(ctx, args.companyId, membership, capabilities);
     return await enrich(ctx, Array.from(ids));
   },
@@ -2730,7 +2544,7 @@ async function suggestConfirmers(
 export const eligibleConfirmers = query({
   args: { companyId: v.id("companies"), assigneeMembershipIds: v.optional(v.array(v.id("companyMemberships"))) },
   handler: async (ctx, args) => {
-    const { capabilities, company } = await requireMembership(ctx, args.companyId);
+    const { capabilities, company } = await requireCompanyAccess(ctx, args.companyId);
     // Company settings choose the preferred admin from the same list.
     const canConfigureTask = ["tasks:jd:create", "tasks:one_time:create", "tasks:jd:update:any", "tasks:jd:update:managed", "tasks:jd:update:self", "tasks:one_time:update:any", "tasks:one_time:update:managed", "tasks:one_time:update:self", "company:manage_settings"].some((capability) => capabilities.has(capability as Capability));
     if (!canConfigureTask) throw new ConvexError("You do not have access to do that.");
@@ -2838,7 +2652,7 @@ const AI_LIST_TASK_EVAL_CHUNK = 32;
 export const aiListVisible = query({
   args: { companyId: v.id("companies"), status: v.union(v.literal("all"), v.literal("due"), v.literal("overdue"), v.literal("done")), limit: v.number(), search: v.optional(v.string()), kind: v.optional(v.union(v.literal("jd"), v.literal("one_time"))) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const [scopedJd, scopedOneTime] = await Promise.all([
       displayScopedMembershipIds(ctx, args.companyId, auth, "tasks:jd:view:any"),
@@ -2902,7 +2716,7 @@ export const aiListVisible = query({
 export const aiGetDetail = query({
   args: { companyId: v.id("companies"), kind: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string() },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { task } = await getVisibleTask(ctx, args.companyId, membership, args.kind, args.taskId, auth);
     const comments = await ctx.db.query("taskComments").withIndex("by_task", (q) => q.eq("taskType", args.kind).eq("taskId", task._id)).order("desc").take(5);
@@ -2915,7 +2729,7 @@ export const aiGetDetail = query({
 export const aiSetStatus = mutation({
   args: { companyId: v.id("companies"), kind: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), status: statusValidator, note: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const { normalized, task } = await getVisibleTask(ctx, args.companyId, membership, args.kind, args.taskId, await taskVisibilityAuth(ctx, args.companyId, membership, capabilities));
     // Evidence is captured through the task's completion dialog, so the agent
     // must not complete these tasks on the user's behalf.
@@ -2943,250 +2757,5 @@ export const aiAddComment = mutation({
     const { membership, capabilities } = await requireCapability(ctx, args.companyId, "tasks:comment");
     const { normalized } = await getVisibleTask(ctx, args.companyId, membership, args.kind, args.taskId, await taskVisibilityAuth(ctx, args.companyId, membership, capabilities));
     return await ctx.db.insert("taskComments", { companyId: args.companyId, taskType: args.kind, taskId: normalized, authorMembershipId: membership._id, body: nonEmpty(args.body, "Comment"), createdAt: Date.now() });
-  },
-});
-
-/**
- * Migrates a single batch of tasks for a given table (jdTasks or oneTimeTasks)
- * using cursor-based pagination to ensure transactions stay bounded.
- */
-export const migrateTaskBatch = internalMutation({
-  args: {
-    table: v.union(v.literal("jdTasks"), v.literal("oneTimeTasks")),
-    cursor: v.union(v.string(), v.null()),
-    batchSize: v.number(),
-    dryRun: v.boolean(),
-    companyId: v.optional(v.id("companies")),
-  },
-  handler: async (ctx, args) => {
-    const baseQuery = args.companyId
-      ? ctx.db.query(args.table).withIndex("by_company", (q) => q.eq("companyId", args.companyId!))
-      : ctx.db.query(args.table);
-
-    const page = await baseQuery.paginate({ numItems: args.batchSize, cursor: args.cursor });
-    let migrated = 0;
-    const batchTargets = new Set<string>();
-    const targets: Array<{ id: string; reference: string; targetRef: string; companyId: string }> = [];
-
-    for (const task of page.page) {
-      if (args.table === "jdTasks") {
-        const match = /^JD-(\d+)$/i.exec(task.reference);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          const newRef = `JD-${String(num).padStart(3, "0")}`;
-          if (task.reference !== newRef) {
-            const key = `${task.companyId}:${newRef}`;
-            if (batchTargets.has(key)) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            const existing = await ctx.db
-              .query("jdTasks")
-              .withIndex("by_companyId_and_reference", (q) =>
-                q.eq("companyId", task.companyId).eq("reference", newRef)
-              )
-              .first();
-            if (existing && existing._id !== task._id) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            batchTargets.add(key);
-            targets.push({ id: task._id, reference: task.reference, targetRef: newRef, companyId: task.companyId });
-            if (!args.dryRun) {
-              await ctx.db.patch(task._id, { reference: newRef });
-            }
-            migrated += 1;
-          }
-        }
-      } else {
-        const match = /^(?:OT|TSK)-(\d+)$/i.exec(task.reference);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          const newRef = `TSK-${String(num).padStart(3, "0")}`;
-          if (task.reference !== newRef) {
-            const key = `${task.companyId}:${newRef}`;
-            if (batchTargets.has(key)) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            const existing = await ctx.db
-              .query("oneTimeTasks")
-              .withIndex("by_companyId_and_reference", (q) =>
-                q.eq("companyId", task.companyId).eq("reference", newRef)
-              )
-              .first();
-            if (existing && existing._id !== task._id) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            batchTargets.add(key);
-            targets.push({ id: task._id, reference: task.reference, targetRef: newRef, companyId: task.companyId });
-            if (!args.dryRun) {
-              await ctx.db.patch(task._id, { reference: newRef });
-            }
-            migrated += 1;
-          }
-        }
-      }
-    }
-
-    return {
-      continueCursor: page.continueCursor,
-      isDone: page.isDone,
-      migrated,
-      scanned: page.page.length,
-      targets,
-    };
-  },
-});
-
-/**
- * Migrates existing task codes to the 3-digit format across all batches:
- * - JD tasks: "JD-0001" -> "JD-001"
- * - One-time tasks: "OT-0001" -> "TSK-001" (and normalizes 4-digit "TSK-0001" -> "TSK-001")
- *
- * Designed to handle any number of tasks on prod by running bounded batches.
- * Can be run via the Convex CLI:
- *   npx convex run tasks:migrateTaskCodes '{"dryRun": true}'   # preview changes
- *   npx convex run tasks:migrateTaskCodes '{"dryRun": false}'  # apply changes
- */
-export const migrateTaskCodes = internalAction({
-  args: {
-    dryRun: v.optional(v.boolean()),
-    companyId: v.optional(v.id("companies")),
-    batchSize: v.optional(v.number()),
-  },
-  handler: async (ctx, args) => {
-    const dryRun = args.dryRun ?? false;
-    const batchSize = Math.min(Math.max(args.batchSize ?? 250, 1), 1000);
-
-    // Collision preflight across the whole run (dry-run pass that reserves computed targets)
-    const reservedTargets = new Set<string>();
-    let preflightJdMigrated = 0;
-    let preflightOneTimeMigrated = 0;
-
-    let jdCursor: string | null = null;
-    let jdDone = false;
-    while (!jdDone) {
-      const batchResult: {
-        continueCursor: string;
-        isDone: boolean;
-        migrated: number;
-        targets: Array<{ id: string; reference: string; targetRef: string; companyId: string }>;
-      } = await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-        table: "jdTasks",
-        cursor: jdCursor,
-        batchSize,
-        dryRun: true,
-        companyId: args.companyId,
-      });
-      for (const target of batchResult.targets) {
-        const key = `${target.companyId}:${target.targetRef}`;
-        if (reservedTargets.has(key)) {
-          throw new ConvexError(
-            `Cannot migrate task ${target.id} (${target.reference}) to ${target.targetRef}: target reference already exists in company ${target.companyId}.`
-          );
-        }
-        reservedTargets.add(key);
-      }
-      preflightJdMigrated += batchResult.migrated;
-      jdCursor = batchResult.continueCursor;
-      jdDone = batchResult.isDone;
-    }
-
-    let oneTimeCursor: string | null = null;
-    let oneTimeDone = false;
-    while (!oneTimeDone) {
-      const batchResult: {
-        continueCursor: string;
-        isDone: boolean;
-        migrated: number;
-        targets: Array<{ id: string; reference: string; targetRef: string; companyId: string }>;
-      } = await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-        table: "oneTimeTasks",
-        cursor: oneTimeCursor,
-        batchSize,
-        dryRun: true,
-        companyId: args.companyId,
-      });
-      for (const target of batchResult.targets) {
-        const key = `${target.companyId}:${target.targetRef}`;
-        if (reservedTargets.has(key)) {
-          throw new ConvexError(
-            `Cannot migrate task ${target.id} (${target.reference}) to ${target.targetRef}: target reference already exists in company ${target.companyId}.`
-          );
-        }
-        reservedTargets.add(key);
-      }
-      preflightOneTimeMigrated += batchResult.migrated;
-      oneTimeCursor = batchResult.continueCursor;
-      oneTimeDone = batchResult.isDone;
-    }
-
-    const totalMigratable = preflightJdMigrated + preflightOneTimeMigrated;
-    if (dryRun) {
-      return {
-        dryRun: true,
-        jdMigrated: preflightJdMigrated,
-        oneTimeMigrated: preflightOneTimeMigrated,
-        totalMigrated: totalMigratable,
-      };
-    }
-
-    if (totalMigratable === 0) {
-      return {
-        dryRun: false,
-        jdMigrated: 0,
-        oneTimeMigrated: 0,
-        totalMigrated: 0,
-      };
-    }
-
-    // Real run: preflight passed with no collisions, safe to write
-    let jdMigrated = 0;
-    let oneTimeMigrated = 0;
-
-    jdCursor = null;
-    jdDone = false;
-    while (!jdDone) {
-      const batchResult: { continueCursor: string; isDone: boolean; migrated: number } =
-        await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-          table: "jdTasks",
-          cursor: jdCursor,
-          batchSize,
-          dryRun: false,
-          companyId: args.companyId,
-        });
-      jdMigrated += batchResult.migrated;
-      jdCursor = batchResult.continueCursor;
-      jdDone = batchResult.isDone;
-    }
-
-    oneTimeCursor = null;
-    oneTimeDone = false;
-    while (!oneTimeDone) {
-      const batchResult: { continueCursor: string; isDone: boolean; migrated: number } =
-        await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-          table: "oneTimeTasks",
-          cursor: oneTimeCursor,
-          batchSize,
-          dryRun: false,
-          companyId: args.companyId,
-        });
-      oneTimeMigrated += batchResult.migrated;
-      oneTimeCursor = batchResult.continueCursor;
-      oneTimeDone = batchResult.isDone;
-    }
-
-    return {
-      dryRun: false,
-      jdMigrated,
-      oneTimeMigrated,
-      totalMigrated: jdMigrated + oneTimeMigrated,
-    };
   },
 });

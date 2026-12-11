@@ -1030,17 +1030,6 @@ export const updateDriver = mutation({
   },
 });
 
-export const deactivateDriver = mutation({
-  args: { companyId: v.id("companies"), driverId: v.id("fleetDrivers") },
-  handler: async (ctx, args) => {
-    await requireCapability(ctx, args.companyId, "fleet:manage");
-    const driver = await requireFleetDriver(ctx, args.companyId, args.driverId);
-    if (!driver.active) return null;
-    await ctx.db.patch(driver._id, { active: false, updatedAt: Date.now() });
-    return null;
-  },
-});
-
 export const deleteDriver = mutation({
   args: { companyId: v.id("companies"), driverId: v.id("fleetDrivers") },
   handler: async (ctx, args) => {

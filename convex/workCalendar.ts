@@ -4,7 +4,7 @@ import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { currentJdCycle, localDayBoundaryUtc, localDayIndexAt, nextJdCycleStart, previousJdCycleStart, timeZoneOrDefault, type JdRecurrence } from "./taskCycles";
-import { requireCapability, requireMembership } from "./permissions";
+import { requireCapability, requireCompanyAccess } from "./permissions";
 import { companyManagementCapabilities, type Capability } from "../src/lib/permissions";
 import { nonEmpty } from "./validation";
 
@@ -31,8 +31,6 @@ export type WorkCalendar = {
    *  wraps the year boundary (Dec 24 – Jan 6). */
   yearlyRanges: { startMonthDay: number; endMonthDay: number }[];
 };
-
-export const allWorkingCalendar: WorkCalendar = { workingDays: new Set([0, 1, 2, 3, 4, 5, 6]), holidayRanges: [], yearlyRanges: [] };
 
 function dayIndexOfParts(year: number, month: number, day: number) {
   return Math.floor(Date.UTC(year, month - 1, day) / dayMs);
@@ -295,7 +293,7 @@ export async function loadWorkCalendar(ctx: QueryCtx | MutationCtx, companyId: I
 export const get = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { capabilities } = await requireMembership(ctx, args.companyId);
+    const { capabilities } = await requireCompanyAccess(ctx, args.companyId);
     if (!companyManagementCapabilities.some((capability) => capabilities.has(capability as Capability))) {
       throw new ConvexError("You do not have access to do that.");
     }

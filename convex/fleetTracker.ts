@@ -161,10 +161,6 @@ function buildTrackerRequest(action: string, fields: Record<string, string>) {
   );
 }
 
-export function buildGetVDataRequest(secretKey: string) {
-  return buildTrackerRequest(GET_VDATA_ACTION, { secret_key: secretKey });
-}
-
 function numberField(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string" && value.trim()) {

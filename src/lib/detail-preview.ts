@@ -26,7 +26,3 @@ export function getDetailPreview<T>(scope: string, id: string | null | undefined
   if (!id) return undefined;
   return previews.get(key(scope, id))?.value as T | undefined;
 }
-
-export function dropDetailPreview(scope: string, id: string | null | undefined) {
-  if (id) previews.delete(key(scope, id));
-}

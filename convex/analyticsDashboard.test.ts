@@ -230,7 +230,7 @@ describe("dashboard analytics scoping", () => {
     expect(dashboard.jd).toMatchObject({ due: 0, done: 0, missed: 0, waiting: 0, completionRate: null });
     expect(dashboard.jd.byFrequency.find((row) => row.recurrence === "daily")?.upcoming).toEqual({ count: 1, dueDate: dateField(now) });
 
-    await admin.mutation(api.tasks.completeJd, { companyId, taskId: dailyTaskId });
+    await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId: dailyTaskId });
     dashboard = await admin.query(api.analytics.dashboard, { companyId, now, period });
     expect(dashboard.jd).toMatchObject({ due: 1, done: 1, missed: 0, waiting: 0, completionRate: 100 });
   });
@@ -272,7 +272,7 @@ describe("dashboard analytics scoping", () => {
     let dashboard = await admin.query(api.analytics.dashboard, { companyId, now, period });
     expect(dashboard.tasks.assigned).toBe(3);
 
-    await admin.mutation(api.tasks.completeOneTime, { companyId, taskId: visibleTaskId });
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId: visibleTaskId });
     dashboard = await admin.query(api.analytics.dashboard, { companyId, now, period });
     expect(dashboard.tasks).toMatchObject({ assigned: 3, done: 1, overdue: 1, notDueYet: 1, completionRate: 33 });
   });
@@ -315,7 +315,7 @@ describe("dashboard analytics scoping", () => {
         });
       }
     });
-    await admin.mutation(api.tasks.completeOneTime, { companyId, taskId: hiddenTaskId });
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId: hiddenTaskId });
 
     await syncJdReport(t);
     const dashboard = await admin.query(api.analytics.dashboard, { companyId, now, period });

@@ -4,7 +4,7 @@ import { query } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { requireMembership } from "./permissions";
+import { requireCompanyAccess } from "./permissions";
 import { nonEmpty } from "./validation";
 import { createAiPersistencePayload, verifyAiPersistenceSignature } from "../src/lib/ai-chat-hmac";
 
@@ -18,13 +18,14 @@ const aiRateLimitConfigs = {
 } as const;
 
 async function assertSession(ctx: QueryCtx | MutationCtx, companyId: Id<"companies">, sessionId: Id<"aiChatSessions">) {
-  const { membership, user, company, capabilities: caps } = await requireMembership(ctx, companyId);
+  const { membership, user, company, capabilities: caps } = await requireCompanyAccess(ctx, companyId);
   if (!caps.has("ai:use")) throw new ConvexError("You do not have permission to use AI.");
   const session = await ctx.db.get(sessionId);
   if (!session || session.companyId !== companyId || session.membershipId !== membership._id) throw new ConvexError("Chat session not found.");
   return { session, membership, user, company, caps };
 }
 
+const PERSISTENCE_WINDOW_MS = 5 * 60 * 1000;
 const DELETE_MESSAGE_BATCH_SIZE = 100;
 const MESSAGE_HISTORY_LIMIT = 100;
 
@@ -64,7 +65,7 @@ export const consumeRateLimit = mutation({
 export const listSessions = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     if (!caps.has("ai:use")) return [];
     const rows = await ctx.db.query("aiChatSessions").withIndex("by_membership_and_updatedAt", (q) => q.eq("membershipId", membership._id)).order("desc").take(50);
     return rows
@@ -76,7 +77,7 @@ export const listSessions = query({
 export const createSession = mutation({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     if (!caps.has("ai:use")) throw new ConvexError("You do not have permission to use AI.");
     const now = Date.now();
     return await ctx.db.insert("aiChatSessions", { companyId: args.companyId, membershipId: membership._id, hasMessages: false, createdAt: now, updatedAt: now });
@@ -94,7 +95,7 @@ export const getSession = query({
 export const getOrCreateSession = mutation({
   args: { companyId: v.id("companies"), sessionId: v.optional(v.id("aiChatSessions")) },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     if (!caps.has("ai:use")) throw new ConvexError("You do not have permission to use AI.");
     if (args.sessionId) {
       const existing = await ctx.db.get(args.sessionId);
@@ -162,7 +163,7 @@ export const persistServerMessage = mutation({
       throw new ConvexError("AI persistence secret is not configured.");
     }
     const now = Date.now();
-    if (Math.abs(now - args.timestamp) > 5 * 60 * 1000) {
+    if (Math.abs(now - args.timestamp) > PERSISTENCE_WINDOW_MS) {
       throw new ConvexError("Persistence request expired.");
     }
 
@@ -173,6 +174,11 @@ export const persistServerMessage = mutation({
     if (existingReq) {
       throw new ConvexError("Replay detected: request ID already used.");
     }
+    const expired = await ctx.db
+      .query("aiChatPersistenceRequests")
+      .withIndex("by_creation_time", (q) => q.lt("_creationTime", now - 2 * PERSISTENCE_WINDOW_MS))
+      .take(20);
+    for (const request of expired) await ctx.db.delete(request._id);
 
     const payload = createAiPersistencePayload({
       companyId: args.companyId,

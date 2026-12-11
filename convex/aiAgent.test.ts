@@ -345,6 +345,30 @@ describe("AI agent Convex boundaries", () => {
     expect(messages.some((m) => m.content === content && m.role === "assistant")).toBe(true);
   });
 
+  test("replay records outlive the signature window only until the next persisted message", async () => {
+    vi.useFakeTimers();
+    try {
+      const { t, companyId } = await seed();
+      const admin = t.withIdentity(identity("admin"));
+      const sessionId = await admin.mutation(api.aiChat.createSession, { companyId });
+      const secret = "super-secret-hmac-key-for-test-32b";
+      process.env.AI_CHAT_PERSISTENCE_SECRET = secret;
+      const persist = async (requestId: string) => {
+        const timestamp = Date.now();
+        const content = `Reply ${requestId}`;
+        const payload = createAiPersistencePayload({ companyId, sessionId, role: "assistant", timestamp, requestId, content });
+        await admin.mutation(api.aiChat.persistServerMessage, { companyId, sessionId, role: "assistant", content, timestamp, requestId, signature: await signAiPersistencePayload(secret, payload) });
+      };
+      await persist("req_old");
+      vi.advanceTimersByTime(11 * 60 * 1000);
+      await persist("req_new");
+      const requestIds = await t.run(async (ctx) => (await ctx.db.query("aiChatPersistenceRequests").collect()).map((row) => row.requestId));
+      expect(requestIds).toEqual(["req_new"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("enforces ai:use capability when reading individual sessions after revocation", async () => {
     const { t, companyId } = await seed();
     const sessionId = await t.withIdentity(identity("employee")).mutation(api.aiChat.createSession, { companyId });
