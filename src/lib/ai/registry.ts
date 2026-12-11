@@ -317,7 +317,10 @@ export const cendroAiToolDefinitions: CendroAiToolDefinition[] = [
     activityLabel: cendroAiActivityLabels.list_sops,
     permission: "member",
     risk: "read",
-    execute: async (input, ctx) => ({ ok: true, sops: (await ctx.client.query(api.sops.aiListSops, { companyId: ctx.companyId, query: input.query, scope: input.scope, limit: input.limit })).map((row: any) => sopOut(ctx, row)) }),
+    execute: async (input, ctx) => {
+      const { rows, truncated } = await ctx.client.query(api.sops.aiListSops, { companyId: ctx.companyId, query: input.query, scope: input.scope, limit: input.limit });
+      return { ok: true, sops: rows.map((row) => sopOut(ctx, row)), truncated };
+    },
   },
   {
     name: "get_sop",

@@ -72,6 +72,24 @@ describe("company management & invitation hardening", () => {
       .mutation(api.invitations.accept, { token: invite.token })).resolves.toEqual({ companyId: f.companyA });
   });
 
+  test("accepting an invitation leaves an unchanged profile untouched", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 0, 1));
+    const f = await createAuthzFixture();
+    const invitee = f.t.withIdentity(identity("returning", "returning@example.com"));
+    const userId = await invitee.mutation(api.users.syncCurrentUser, {});
+    const before = await f.t.run((ctx) => ctx.db.get(userId!));
+    const invite = await f.asUser("adminA").mutation(internal.companyManagement.createInvitationRecord, {
+      companyId: f.companyA,
+      email: "returning@example.com",
+      role: "Employee",
+    });
+
+    vi.setSystemTime(Date.UTC(2026, 0, 2));
+    await expect(invitee.mutation(api.invitations.accept, { token: invite.token })).resolves.toEqual({ companyId: f.companyA });
+    expect(await f.t.run((ctx) => ctx.db.get(userId!))).toEqual(before);
+  });
+
   test("User without company:manage_roles can only invite baseline roles and cannot grant scopes", async () => {
     const f = await createAuthzFixture();
 

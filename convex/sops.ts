@@ -647,40 +647,32 @@ export const aiListSops = query({
     const visibility = await buildSopVisibilityContext(ctx, args.companyId, membership, caps);
     const auth = sopListAuth(ctx, args.companyId, membership, caps);
     const inScope = (sop: Doc<"sops">) => scope === undefined || sop.scopeType === scope;
+    const toRows = async (sops: Doc<"sops">[]) =>
+      (await Promise.all(sops.slice(0, limit).map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)))).map(aiSopListRow);
+    const budgetEnded = (found: number, target: number, exhausted: boolean) => !exhausted && found < target;
+    const newest = () => ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc");
     if (!needle) {
-      const { kept } = await scanUntil(
-        ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc"),
-        AI_SOP_TITLE_SCAN_BUDGET,
-        limit,
-        async (sop) => inScope(sop) && await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth),
-      );
-      const rows = await Promise.all(kept.map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)));
-      return rows.map(aiSopListRow);
+      const { kept, exhausted } = await scanUntil(newest(), AI_SOP_TITLE_SCAN_BUDGET, limit,
+        async (sop) => inScope(sop) && await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth));
+      return { rows: await toRows(kept), truncated: budgetEnded(kept.length, limit, exhausted) };
     }
     const lower = needle.toLowerCase();
-    const titleScan = async () =>
-      (
-        await scanUntil(
-          ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc"),
-          AI_SOP_TITLE_SCAN_BUDGET,
-          AI_SOP_TITLE_TARGET,
-          async (sop) => {
-            if (!inScope(sop) || !(sop.reference.toLowerCase().includes(lower) || sop.title.toLowerCase().includes(lower))) return false;
-            return await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth);
-          },
-        )
-      ).kept;
-    const [contentResult, titleRows] = await Promise.all([
+    const [content, title] = await Promise.all([
       visibleContentMatches(ctx, args.companyId, needle, membership, caps, visibility, AI_SOP_CONTENT_TARGET, AI_SOP_CONTENT_SCAN_BUDGET, auth),
-      titleScan(),
+      scanUntil(newest(), AI_SOP_TITLE_SCAN_BUDGET, AI_SOP_TITLE_TARGET, async (sop) => {
+        if (!inScope(sop) || !(sop.reference.toLowerCase().includes(lower) || sop.title.toLowerCase().includes(lower))) return false;
+        return await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth);
+      }),
     ]);
     const candidates = new Map<string, Doc<"sops">>();
-    for (const sop of titleRows) candidates.set(sop._id, sop);
-    for (const sop of contentResult.sops) {
+    for (const sop of title.kept) candidates.set(sop._id, sop);
+    for (const sop of content.sops) {
       if (inScope(sop)) candidates.set(sop._id, sop);
     }
-    const rows = await Promise.all([...candidates.values()].slice(0, limit).map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)));
-    return rows.map(aiSopListRow);
+    return {
+      rows: await toRows([...candidates.values()]),
+      truncated: budgetEnded(title.kept.length, AI_SOP_TITLE_TARGET, title.exhausted) || budgetEnded(content.sops.length, AI_SOP_CONTENT_TARGET, content.exhausted),
+    };
   },
 });
 

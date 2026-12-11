@@ -59,7 +59,7 @@ describe("AI agent Convex boundaries", () => {
     expect(tasks.rows.map((task) => task.title)).toEqual(["Visible task"]);
     expect(tasks.truncated).toBe(false);
     const sops = await t.withIdentity(identity("employee")).query(api.sops.aiListSops, { companyId, query: "procedure" });
-    expect(sops.map((sop) => sop.title)).toEqual(["Visible SOP"]);
+    expect(sops).toEqual({ rows: [expect.objectContaining({ title: "Visible SOP" })], truncated: false });
   });
 
   test("AI SOP search reaches content matches beyond the scan ceiling", async () => {
@@ -78,7 +78,20 @@ describe("AI agent Convex boundaries", () => {
     }
 
     const sops = await t.withIdentity(identity("admin")).query(api.sops.aiListSops, { companyId, query: "unique-needle-phrase" });
-    expect(sops.map((sop) => sop.reference)).toEqual(["SOP-OLD"]);
+    expect(sops.rows.map((sop) => sop.reference)).toEqual(["SOP-OLD"]);
+  });
+
+  test("AI SOP list reports an incomplete result when newer hidden SOPs exhaust the scan budget", async () => {
+    const { t, companyId, adminMembershipId } = await seed();
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("sops", { companyId, reference: "SOP-MINE", title: "Employee guide", content: "steps", scopeType: "company", creatorMembershipId: adminMembershipId, updatedByMembershipId: adminMembershipId, createdAt: now, updatedAt: now });
+      for (let i = 0; i < 520; i += 1) {
+        await ctx.db.insert("sops", { companyId, reference: `SOP-H${i}`, title: `Admin only ${i}`, content: "private", scopeType: "user", creatorMembershipId: adminMembershipId, updatedByMembershipId: adminMembershipId, createdAt: now + i + 1, updatedAt: now + i + 1 });
+      }
+    });
+
+    await expect(t.withIdentity(identity("employee")).query(api.sops.aiListSops, { companyId })).resolves.toEqual({ rows: [], truncated: true });
   });
 
   test("AI status changes follow the assignee rule and deny others", async () => {
