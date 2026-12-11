@@ -2697,8 +2697,9 @@ const CONFIRMER_SCAN_LIMIT = DEFAULT_QUERY_LIMIT * 2;
 
 /**
  * Who should confirm work for these assignees: the people they report to, or
- * the company's preferred admin when they report to nobody. Assignees never
- * confirm their own work, and only members who can confirm are suggested.
+ * when they report to nobody, the company's preferred admin, else its admins.
+ * The dialog picks one suggestion at random. Assignees never confirm their own
+ * work, and only members who can confirm are suggested.
  */
 async function suggestConfirmers(
   ctx: QueryCtx,
@@ -2716,7 +2717,14 @@ async function suggestConfirmers(
   if (preferred && !assigneeIds.includes(preferred) && (await canConfirmTasks(ctx, company._id, preferred, roleCache))) {
     return { source: "preferred_admin" as const, membershipIds: [preferred] };
   }
-  return null;
+  if (!(await roleNameCapabilities(ctx, company._id, "Admin", roleCache)).has("tasks:confirm")) return null;
+  const admins = (await ctx.db
+    .query("companyMemberships")
+    .withIndex("by_companyId_and_role", (q) => q.eq("companyId", company._id).eq("role", "Admin"))
+    .take(DEFAULT_QUERY_LIMIT))
+    .filter((member) => member.active && !assigneeIds.includes(member._id))
+    .map((member) => member._id);
+  return admins.length > 0 ? { source: "admins" as const, membershipIds: admins } : null;
 }
 
 export const eligibleConfirmers = query({

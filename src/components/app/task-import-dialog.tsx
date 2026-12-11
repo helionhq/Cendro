@@ -50,9 +50,14 @@ function rowBlocksImport(row: ReviewRow) {
 export function TaskImportExportMenu({
   kind,
   onNotification,
+  selectedCount = 0,
+  onExportSelected,
 }: {
   kind: PageKind;
   onNotification?: (notification: { type: "success" | "error"; message: string }) => void;
+  // With rows checked, export only those instead of every task.
+  selectedCount?: number;
+  onExportSelected?: () => void;
 }) {
   const { activeCompanyId, active } = useCompany();
   const kindPrefix = kind === "jd" ? "tasks:jd" : "tasks:one_time";
@@ -225,10 +230,10 @@ export function TaskImportExportMenu({
               <DropdownMenu.Item
                 className="task-menu-item"
                 disabled={isBusy}
-                onSelect={() => void handleExport()}
+                onSelect={() => selectedCount > 0 && onExportSelected ? onExportSelected() : void handleExport()}
               >
                 <Download className="h-4 w-4" />
-                <span>Export tasks</span>
+                <span>{selectedCount > 0 && onExportSelected ? `Export ${selectedCount} selected` : "Export tasks"}</span>
               </DropdownMenu.Item>
             )}
           </DropdownMenu.Content>

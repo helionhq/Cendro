@@ -20,7 +20,7 @@ async function useUtcAllWeekCalendar(f: Awaited<ReturnType<typeof createAuthzFix
 }
 
 describe("task completion confirmation", () => {
-  test("the suggested confirmer is who the assignee reports to, else the preferred admin", async () => {
+  test("the suggested confirmer is who the assignee reports to, else the preferred admin, else an admin", async () => {
     const f = await createAuthzFixture();
     const admin = f.asUser("adminA");
     const suggest = async (assignee: typeof f.employee1M) =>
@@ -35,8 +35,10 @@ describe("task completion confirmation", () => {
     expect(both?.source).toBe("managers");
     expect(new Set(both?.membershipIds)).toEqual(new Set([f.managerM, f.adminM]));
 
-    // Employee A2 reports to nobody: no suggestion until a preferred admin is set.
-    expect(await suggest(f.employee2M)).toBeNull();
+    // Employee A2 reports to nobody: the company's admins, until a preferred admin is set.
+    expect(await suggest(f.employee2M)).toEqual({ source: "admins", membershipIds: [f.adminM] });
+    // An admin never confirms their own work.
+    expect(await suggest(f.adminM)).toBeNull();
     await expect(admin.mutation(api.companyManagement.updatePreferredAdmin, { companyId: f.companyA, membershipId: f.employee1M })).rejects.toThrow("cannot confirm");
     await admin.mutation(api.companyManagement.updatePreferredAdmin, { companyId: f.companyA, membershipId: f.adminM });
     expect(await suggest(f.employee2M)).toEqual({ source: "preferred_admin", membershipIds: [f.adminM] });
