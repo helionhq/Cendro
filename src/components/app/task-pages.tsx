@@ -125,7 +125,7 @@ type AssignableUsersResult = {
   isTruncated: boolean;
 };
 type ConfirmersResult = AssignableUsersResult & {
-  suggestion: { source: "managers" | "preferred_admin"; membershipIds: string[] } | null;
+  suggestion: { membershipIds: string[] } | null;
 };
 
 type AwaitingConfirmationRow = {
@@ -1785,17 +1785,16 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
     label: assigneeDisplayName(user),
     helper: user.membership.role,
   }));
-  // The assignees' managers (or the preferred admin when they report to
-  // nobody) confirm their work; without either, any eligible confirmer can.
-  const suggestion = confirmersResult?.suggestion ?? null;
-  const confirmerOptions = suggestion ? eligibleConfirmerOptions.filter((option) => suggestion.membershipIds.includes(option.value)) : eligibleConfirmerOptions;
-  const autoConfirmerId = suggestion && confirmerOptions.length === 1 ? confirmerOptions[0].value : null;
+  // Until someone is chosen, the confirmer defaults to one of the people the
+  // assignees report to (or an admin when they report to nobody), picked at
+  // random. Any eligible confirmer can be chosen instead.
+  const [suggestionSeed] = useState(Math.random);
+  const suggested = confirmersResult?.suggestion?.membershipIds ?? [];
+  const autoConfirmerId = suggested.length > 0 ? suggested[Math.floor(suggestionSeed * suggested.length)] : null;
   const confirmerId = values.confirmerMembershipId ?? autoConfirmerId;
-  // The task's saved confirmer stays selectable next to the suggestion, so an
-  // edit never silently replaces them. They may no longer hold tasks:confirm;
-  // the backend keeps them so their pending approval still resolves. Show that
-  // person rather than a blank "Select confirmer" that hides who the task is
-  // actually waiting on.
+  // A saved confirmer may no longer hold tasks:confirm; the backend keeps them
+  // so their pending approval still resolves. Show that person rather than a
+  // blank "Select confirmer" that hides who the task is actually waiting on.
   const savedConfirmerId: string | null = task?.confirmerMembershipId ?? null;
   const savedConfirmerIsIneligible = Boolean(savedConfirmerId) && confirmersResult !== undefined && !eligibleConfirmerOptions.some((option) => option.value === savedConfirmerId);
   const savedConfirmer = savedConfirmerIsIneligible
@@ -1805,13 +1804,9 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
         task?.assignees?.find((candidate: any) => candidate.membership?._id === savedConfirmerId) ?? null,
       ].find(Boolean) ?? null
     : null;
-  const savedConfirmerOption = savedConfirmerIsIneligible
-    ? { value: savedConfirmerId!, label: `${savedConfirmer ? assigneeDisplayName(savedConfirmer) : "Saved confirmer"} (can no longer confirm)` }
-    : savedConfirmerId && !confirmerOptions.some((option) => option.value === savedConfirmerId)
-      ? eligibleConfirmerOptions.find((option) => option.value === savedConfirmerId)
-      : undefined;
-  const confirmerSelectOptions = savedConfirmerOption ? [savedConfirmerOption, ...confirmerOptions] : confirmerOptions;
-  const fixedConfirmer = suggestion && confirmerSelectOptions.length === 1 && confirmerSelectOptions[0].value === confirmerId ? confirmerSelectOptions[0] : null;
+  const confirmerSelectOptions = savedConfirmerIsIneligible
+    ? [{ value: savedConfirmerId!, label: `${savedConfirmer ? assigneeDisplayName(savedConfirmer) : "Saved confirmer"} (can no longer confirm)` }, ...eligibleConfirmerOptions]
+    : eligibleConfirmerOptions;
 
   const titleId = useId();
   const taskAssignees = task?.assignees;
@@ -1963,21 +1958,14 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
                     </Switch>
                     {values.confirmationRequired && (
                       <div className="mt-1.5">
-                        {fixedConfirmer ? (
-                          <p className="px-2 py-1.5 text-[13px] text-[var(--ink)]" aria-label={`Confirmer: ${fixedConfirmer.label}`}>
-                            {fixedConfirmer.label}
-                            <span className="ml-1.5 text-[var(--ink-muted)]">{suggestion?.source === "preferred_admin" ? "Preferred admin" : "Manager"}</span>
-                          </p>
-                        ) : (
-                          <SelectPicker
-                            ariaLabel="Confirmer"
-                            required
-                            value={confirmerId ?? ""}
-                            options={confirmerSelectOptions}
-                            onChange={(confirmerMembershipId) => patch({ confirmerMembershipId })}
-                            placeholder="Select confirmer"
-                          />
-                        )}
+                        <SelectPicker
+                          ariaLabel="Confirmer"
+                          required
+                          value={confirmerId ?? ""}
+                          options={confirmerSelectOptions}
+                          onChange={(confirmerMembershipId) => patch({ confirmerMembershipId })}
+                          placeholder="Select confirmer"
+                        />
                       </div>
                     )}
                   </div>
@@ -2809,7 +2797,7 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
             onAssigneeChange={setAssigneeFilter}
           />}
           {(canImport || canExport) && (
-            <TaskImportExportMenu kind={kind} onNotification={(notif) => setImportBanner(notif)} />
+            <TaskImportExportMenu kind={kind} onNotification={(notif) => setImportBanner(notif)} selectedCount={selectionCount} onExportSelected={() => void handleExportSelection()} />
           )}
           {canCreate && <Button variant="primary" size="sm" className="whitespace-nowrap" onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" />New task</Button>}
         </div>

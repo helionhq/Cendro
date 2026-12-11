@@ -949,7 +949,17 @@ test("exporting selected tasks carries the evidence-required flag", async () => 
   expect(state.exported[0]).toMatchObject({ reference: "A", evidenceRequired: true });
 });
 
+test("the toolbar export exports only the checked tasks", async () => {
+  state.capabilities = ["tasks:jd:export"];
+  await mount("jd", false);
+  await act(async () => state.railRows.get("A")!());
+  await act(async () => state.selects.get("Export 1 selected")!());
+  await vi.waitFor(() => expect(state.exported).toHaveLength(1));
+  expect(state.exported[0]).toMatchObject({ reference: "A" });
+});
+
 const confirmerUser = { membership: { _id: "confirmer", role: "Manager" }, user: { name: "Casey", email: "casey@example.com" } };
+const managerUser = { membership: { _id: "manager", role: "Manager" }, user: { name: "Morgan", email: "morgan@example.com" } };
 const assigneeUser = { membership: { _id: "assignee", role: "Member" }, user: { name: "Ada", email: "ada@example.com" } };
 const awaitingRow = {
   _id: "req1", taskId: "T1", taskType: "one_time", reference: "T1", title: "Ship report",
@@ -1045,8 +1055,31 @@ test("the edit dialog shows a saved confirmer who is no longer eligible", async 
   expect(trigger?.getAttribute("aria-label")).toBe("Confirmer (required): Casey (can no longer confirm)");
 });
 
+test("turning on confirmation picks who the assignee reports to, and anyone eligible can replace them", async () => {
+  state.capabilities = ["tasks:one_time:create"];
+  state.assignable = [assigneeUser];
+  state.confirmers = [confirmerUser, managerUser];
+  state.confirmerSuggestion = { source: "managers", membershipIds: ["manager"] };
+  await mount("one", false);
+  await clickButton("New task");
+  const dialog = descendants(container).find((node) => node.getAttribute?.("role") === "dialog");
+  const titleInput = descendants(dialog).find((node) => node.getAttribute?.("aria-label") === "Task title");
+  await act(async () => reactProps(titleInput).onChange({ target: { value: "Ship report" } }));
+  const assigneeTrigger = descendants(dialog).find((node) => node.getAttribute?.("aria-label") === "Assigned To (required): Select assignee");
+  await act(async () => assigneeTrigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })));
+  await clickButton("Ada");
+  const confirmationToggle = descendants(dialog).find((node) => node.getAttribute?.("role") === "switch" && node.getAttribute?.("aria-label") === "Require confirmation to complete");
+  await act(async () => confirmationToggle.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })));
+  const confirmerLabel = () => descendants(dialog).find((node) => node.getAttribute?.("aria-label")?.startsWith("Confirmer (required):"))?.getAttribute("aria-label");
+  expect(confirmerLabel()).toBe("Confirmer (required): Morgan");
+
+  await act(async () => state.selects.get("Casey")!());
+  const form = descendants(dialog).find((node) => node.tagName === "FORM");
+  await act(async () => { reactProps(form).onSubmit({ preventDefault: () => {} }); await Promise.resolve(); });
+  expect(state.createWrites[0]).toMatchObject({ title: "Ship report", confirmerMembershipId: "confirmer" });
+});
+
 test("editing keeps the saved confirmer next to the assignee's suggested manager", async () => {
-  const managerUser = { membership: { _id: "manager", role: "Manager" }, user: { name: "Morgan", email: "morgan@example.com" } };
   state.capabilities = ["tasks:one_time:update:any"];
   state.assignable = [assigneeUser];
   state.confirmers = [confirmerUser, managerUser];
