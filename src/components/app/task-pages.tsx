@@ -77,7 +77,6 @@ import { getDetailPreview, seedDetailPreview } from "@/lib/detail-preview";
 import { prependToListFirstPage, removeFromListPages, updateInDetailQueries, updateInListPages } from "@/lib/convex-optimistic";
 import { cn, formatDate, initials } from "@/lib/utils";
 
-// The workbook stack (xlsx readers/writers) is heavy — load it on demand.
 const loadWorkbook = () => import("@/lib/task-import/workbook");
 
 type Kind = "jd" | "one";
@@ -196,7 +195,6 @@ const statusOptions: { value: StatusFilter; label: string }[] = [
   { value: "overdue", label: "Overdue" },
 ];
 const allStatusFilters = statusOptions.map((option) => option.value);
-// One-time tasks keep overdue hidden by default; awaiting work stays visible.
 const oneTimeDefaultStatusFilters: StatusFilter[] = [...manualStatuses.map((option) => option.value), "awaiting_confirmation"];
 
 const taskListPreferenceMessages: ListPreferenceControllerOptions = {
@@ -471,15 +469,11 @@ function taskStateLabel(status: ManualStatus | "overdue") {
   return status === "due" ? "Pending" : status === "in_progress" ? "In Progress" : status === "completed" ? "Completed" : "Overdue";
 }
 
-// Patch manual status only; the shared deadline projection owns overdue state,
-// including optimistic updates. Device wall time must not hide or lock a task.
 function optimisticTaskState(task: any, status: ManualStatus) {
   const state = typeof task.state === "object" && task.state ? task.state : {};
   return { ...state, status: taskStateLabel(status), rawStatus: status, isOverdue: false };
 }
 
-// A completion on someone else's behalf lands in Awaiting confirmation, so the
-// row reports the submitted state instead of briefly claiming Completed.
 function optimisticAwaitingState(task: any) {
   const state = typeof task.state === "object" && task.state ? task.state : {};
   return { ...state, status: "Awaiting confirmation", rawStatus: "awaiting_confirmation", isOverdue: false };
@@ -491,11 +485,7 @@ function sendForConfirmation(task: any, status: ManualStatus, membershipId?: str
 
 function StatusBadge({ kind, task, size = "sm", canUpdateOverride, cellTrigger = false }: { kind: Kind; task: any; size?: "sm" | "md"; canUpdateOverride?: boolean; cellTrigger?: boolean }) {
   const { activeCompanyId, active } = useCompany();
-  // Patch the loaded list/detail queries so every view of this task — the row,
-  // the open detail pane, and status filters — reflects the change immediately.
   const updateJdStatus = useMutation(api.tasks.updateJdStatus).withOptimisticUpdate((localStore, args) => {
-    // Evidence completions wait for the server so a rejected upload is never
-    // shown as completed first.
     if (args.evidence) return;
     const patch = (row: any) => {
       if (sendForConfirmation(row, args.status, active?.membership._id)) return { ...row, state: optimisticAwaitingState(row) };
@@ -520,21 +510,16 @@ function StatusBadge({ kind, task, size = "sm", canUpdateOverride, cellTrigger =
   const [sentForConfirmation, setSentForConfirmation] = useState(false);
   const status = statusText(task);
   const raw = rawStatus(task);
-  // Awaiting work can only be withdrawn by its assignees; Completed stays with
-  // the designated confirmer in the Awaiting confirmation view.
   const selectableStatuses = raw === "awaiting_confirmation" ? manualStatuses.filter((option) => option.value !== "completed") : manualStatuses;
   const deadlineClock = useContext(TaskDeadlineContext);
   const awaitingClock = kind === "one" && task.dueDate != null && !deadlineClock?.synchronized;
   const locked = status === "Overdue" || raw === "overdue";
   const isAssignee = taskHasAssignee(task, active?.membership?._id);
-  // Pending rows carry a synthetic id — a status mutation against it would reject.
   const canUpdate = task.pausedAt === undefined && !isPendingTask(task) && (isAssignee || (canUpdateOverride ?? canEditTasks(active, kind)));
   const pad = size === "md" ? "h-7 px-2.5" : "h-[22px] px-2";
 
   async function change(nextStatus: ManualStatus) {
     if (!activeCompanyId || locked || pending || awaitingClock) return;
-    // Evidence-required tasks enter completed only through the dialog, so the
-    // row never shows a completed state the server did not accept.
     if (nextStatus === "completed" && task.evidenceRequired === true && raw !== "completed") {
       setFailed(false);
       setEvidenceOpen(true);
@@ -547,7 +532,6 @@ function StatusBadge({ kind, task, size = "sm", canUpdateOverride, cellTrigger =
       else await updateOneStatus({ companyId: activeCompanyId, taskId: task._id, status: nextStatus });
       setSentForConfirmation(sendForConfirmation(task, nextStatus, active?.membership._id));
     } catch {
-      // The optimistic store reverts on failure; flag it so the retry affordance is clear.
       setFailed(true);
     } finally {
       setPending(false);
@@ -812,8 +796,6 @@ function SortableTaskRow({
   onOpenDetails: () => void;
   children: ReactNode;
 }) {
-  // On touch there's no hover to reveal the OPEN chip, so any non-interactive
-  // part of an editable row also opens the drawer; cell editors keep their taps.
   const coarse = useIsCoarsePointer();
   const tapOpens = !rowCanEdit || coarse;
   return (
@@ -846,8 +828,6 @@ function SortableTaskRow({
   );
 }
 
-// Row rendering is memoized so list-level updates (search keystrokes, checkbox
-// toggles, pending-cell changes on other rows) don't re-render every row.
 const TaskTableRow = memo(function TaskTableRow({
   task,
   index,
@@ -1317,7 +1297,6 @@ function DatePicker({ value, onChange, displayValue, compact = false }: { value:
     emitDate(date, nextIncludesTime, nextIncludesTime ? (selectedDate && dateFieldHasTime(value) ? selectedDate : new Date()) : null);
   }
 
-
   const header = (
     <>
       {!compact && <CalendarDays className="h-4 w-4 shrink-0 text-[var(--ink-faint)]" />}
@@ -1535,7 +1514,6 @@ function fileIdentity(file: File) {
 function EvidenceFilePicker({ files, onChange, disabled = false }: { files: File[]; onChange: (files: File[]) => void; disabled?: boolean }) {
   const [previews, setPreviews] = useState<Record<string, string>>({});
 
-  // Object URLs live only as long as the current selection.
   useEffect(() => {
     if (typeof URL.createObjectURL !== "function") return;
     const next: Record<string, string> = {};
@@ -1605,7 +1583,6 @@ function EvidenceCompletionDialog({ kind, task, onOpenChange, onComplete }: { ki
     if (!activeCompanyId || submitting || empty) return;
     setSubmitting(true);
     setError(null);
-    // Track every claim as soon as it exists so a later failure can release it.
     const claims: Id<"taskUploadClaims">[] = [];
     const uploads: EvidenceFileUpload[] = [];
     try {
@@ -1621,15 +1598,12 @@ function EvidenceCompletionDialog({ kind, task, onOpenChange, onComplete }: { ki
         if (!response.ok) throw new Error(`Could not upload ${file.name}.`);
         const json = await response.json() as { storageId?: Id<"_storage"> };
         if (!json.storageId) throw new Error(`Could not upload ${file.name}.`);
-        // Bind immediately: the claim becomes the only token cleanup may use
-        // to delete this blob, and submission requires the binding.
         await bindUploadClaim({ companyId: activeCompanyId, taskType: taskTypeFor(kind), taskId: task._id as string, claimId: upload.claimId, storageId: json.storageId });
         uploads.push({ storageId: json.storageId, fileName: file.name, claimId: upload.claimId });
       }
       await onComplete({ text: text.trim() || undefined, files: uploads });
       onOpenChange(false);
     } catch (err) {
-      // Nothing was saved: release every uploaded claim and its bound blob.
       await Promise.all(claims.map((claimId) => discardUpload({ companyId: activeCompanyId, claimId }).catch(() => {})));
       setError(err instanceof Error ? err.message : "Could not complete the task.");
     } finally {
@@ -1700,9 +1674,6 @@ function AttachmentPicker({ files, onChange }: { files: File[]; onChange: (files
   );
 }
 
-// Applies a sparse field-mutation payload to a loaded task row. Only fields
-// actually present (not undefined) are written; state/status stay server-owned.
-// Assignee ids are re-expanded to enriched rows from the local assignable list.
 function applyTaskFieldPatch(row: any, fields: Record<string, unknown>, assignable: any[] | undefined) {
   const next = { ...row };
   for (const [key, value] of Object.entries(fields)) {
@@ -1727,9 +1698,6 @@ function optimisticTaskFieldPatch(listQuery: any, detailQuery: any, assignable: 
   };
 }
 
-// Synthetic list row shown while a create mutation is in flight. The id is a
-// local sentinel — never a real server id — and reference stays empty because
-// the final reference number is assigned on the server.
 function isPendingTask(task: { _id: string }) {
   return String(task._id).startsWith("pending:");
 }
@@ -1775,7 +1743,6 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
   const [values, setValues] = useState<TaskFormValues>(() => task ? formFromTask(kind, task) : emptyForm(kind));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // Only the open dialog needs the confirmer list.
   const confirmersResult = useQuery(
     api.tasks.eligibleConfirmers,
     activeCompanyId && open ? { companyId: activeCompanyId, assigneeMembershipIds: values.assigneeMembershipIds as Id<"companyMemberships">[] } : "skip",
@@ -1785,16 +1752,10 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
     label: assigneeDisplayName(user),
     helper: user.membership.role,
   }));
-  // Until someone is chosen, the confirmer defaults to one of the people the
-  // assignees report to (or an admin when they report to nobody), picked at
-  // random. Any eligible confirmer can be chosen instead.
   const [suggestionSeed] = useState(Math.random);
   const suggested = confirmersResult?.suggestion?.membershipIds ?? [];
   const autoConfirmerId = suggested.length > 0 ? suggested[Math.floor(suggestionSeed * suggested.length)] : null;
   const confirmerId = values.confirmerMembershipId ?? autoConfirmerId;
-  // A saved confirmer may no longer hold tasks:confirm; the backend keeps them
-  // so their pending approval still resolves. Show that person rather than a
-  // blank "Select confirmer" that hides who the task is actually waiting on.
   const savedConfirmerId: string | null = task?.confirmerMembershipId ?? null;
   const savedConfirmerIsIneligible = Boolean(savedConfirmerId) && confirmersResult !== undefined && !eligibleConfirmerOptions.some((option) => option.value === savedConfirmerId);
   const savedConfirmer = savedConfirmerIsIneligible
@@ -1843,8 +1804,6 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
         await bindUploadClaim({ companyId: activeCompanyId, claimId: upload.claimId, storageId: json.storageId });
         await addAttachment({ companyId: activeCompanyId, taskType: taskTypeFor(kind), taskId, storageId: json.storageId, fileName: file.name, contentType: file.type || "application/octet-stream", size: file.size, claimId: upload.claimId });
       } catch (err) {
-        // The blob is already stored; reclaim the blob bound to the claim.
-        // An unbound claim names no blob, so cleanup leaves storage alone.
         void deleteOrphanedUpload({ companyId: activeCompanyId, claimId: upload.claimId }).catch(() => {});
         throw err;
       }
@@ -1862,7 +1821,6 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
     setError(null);
     try {
       let taskId = task?._id as string | undefined;
-      // Turning confirmation off clears the confirmer on edit.
       const confirmerMembershipId = values.confirmationRequired ? confirmerId as Id<"companyMemberships"> : null;
       const common = { companyId: activeCompanyId, title: values.title.trim(), description: values.description, notes: values.notes, time: values.time, quantity: quantityFromInput(values.quantity), evidenceRequired: values.evidenceRequired, confirmerMembershipId, assigneeMembershipIds: values.assigneeMembershipIds as Id<"companyMemberships">[] };
       if (kind === "jd") {
@@ -1873,8 +1831,6 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
         if (mode === "create") taskId = await createOne(payload);
         else await updateOne({ ...payload, taskId: task._id });
       }
-      // The saved task is already visible (optimistic row); attachment uploads
-      // continue in the background and surface failures through the list error.
       const files = values.files;
       reset(false);
       setValues(emptyForm(kind));
@@ -1912,7 +1868,6 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
                 <div className="grid grid-cols-[120px_1fr] items-center gap-3 py-2">
                   <span className="text-[13px] text-[var(--ink-muted)]">Assigned To{mode === "create" && <RequiredIndicator />}</span>
                   <div className="min-w-0"><AssigneePicker assignable={dialogAssignable} assignableIsTruncated={assignableIsTruncated} selected={values.assigneeMembershipIds} onChange={(ids) => {
-                    // A new assignee set re-derives the confirmer; an edit falls back to the saved one.
                     const changed = ids.length !== values.assigneeMembershipIds.length || ids.some((id) => !values.assigneeMembershipIds.includes(id));
                     patch(changed ? { assigneeMembershipIds: ids, confirmerMembershipId: task?.confirmerMembershipId ?? null } : { assigneeMembershipIds: ids });
                   }} companyId={activeCompanyId ?? undefined} kind={kind} required={mode === "create"} /></div>
@@ -2001,8 +1956,6 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
 }
 
 const taskDeadlineSyncError = "Could not refresh task deadlines. Retrying automatically.";
-// Bound accepted round trips to one second and compensate at their midpoint.
-// Never let network queues, suspended tabs or sleep create an unbounded offset.
 const TASK_CLOCK_MAX_ROUND_TRIP_MS = 1000;
 
 type TaskDeadlineClock = { serverTime: number; receivedAt: number; elapsed: number };
@@ -2048,14 +2001,12 @@ function TaskDeadlineProviderContent({ companyId, children }: { companyId: Id<"c
         if (!cancelled && current === request) {
           const receivedAt = performance.now();
           const roundTrip = receivedAt - startedAt;
-          // Some browsers stop the monotonic clock during OS sleep. Wall time
-          // can reject a suspect sample, but never advances task deadlines.
+          // Some browsers stop the monotonic clock during OS sleep; wall time only rejects suspect samples.
           const wallRoundTrip = Date.now() - wallStartedAt;
           if (Math.max(roundTrip, wallRoundTrip) > TASK_CLOCK_MAX_ROUND_TRIP_MS || Math.abs(wallRoundTrip - roundTrip) > TASK_CLOCK_MAX_ROUND_TRIP_MS) {
             throw new Error("Stale task clock sample.");
           }
           const sampledTime = serverTime + roundTrip / 2;
-          // A delayed reply must not undo a deadline already observed.
           setClock((previous) => ({
             serverTime: previous ? Math.max(sampledTime, previous.serverTime + receivedAt - previous.receivedAt) : sampledTime,
             receivedAt,
@@ -2076,8 +2027,7 @@ function TaskDeadlineProviderContent({ companyId, children }: { companyId: Id<"c
         }
       } finally {
         inFlight = false;
-        // A visibility transition invalidates the pending sample. Wait for it
-        // to settle before resyncing; Convex mutations cannot be aborted.
+        // Convex mutations cannot be aborted, so a sample invalidated by visibility resyncs once it settles.
         if (!cancelled && current !== request && isPageVisible()) void syncClock();
       }
     };
@@ -2108,8 +2058,6 @@ function useTaskDeadlineRows(tasks: TaskRow[] | undefined, kind: Kind) {
   if (kind === "one" && !deadlineClock) throw new Error("One-Time tasks require TaskDeadlineProvider.");
   const clock = deadlineClock?.clock;
   const advanceClock = deadlineClock?.advanceClock;
-  // Only monotonic elapsed time advances the server clock; device wall-clock
-  // skew or adjustments must not hide upcoming tasks or lock their controls.
   const taskTime = clock ? clock.serverTime + clock.elapsed : null;
   const allTasks = useMemo<TaskRow[]>(() => {
     if (kind !== "one" || taskTime === null) return tasks ?? [];
@@ -2120,8 +2068,6 @@ function useTaskDeadlineRows(tasks: TaskRow[] | undefined, kind: Kind) {
   }, [kind, tasks, taskTime]);
   useEffect(() => {
     if (kind !== "one" || !clock || !advanceClock) return;
-    // Each projection wakes the shared clock at its next deadline, including
-    // an open detail whose task isn't in the list's loaded pages.
     let nextDeadline = Infinity;
     for (const task of allTasks) {
       if (task.dueDate != null && rawStatus(task) !== "completed" && rawStatus(task) !== "overdue" && rawStatus(task) !== "awaiting_confirmation") {
@@ -2341,8 +2287,6 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
   const selectedTaskId = selectionCount === 1 ? Array.from(selectedIds)[0] : null;
   const selectedTask = selectedTaskId ? allTasks.find((task) => task._id === selectedTaskId) ?? null : null;
   const canEditSelectedTask = Boolean(selectedTask && canEditTaskRow(active, kind, selectedTask));
-  // The rendered window grows independently of page exhaustion so streamed-in
-  // pages become visible as they arrive.
   const hasMoreRenderedTasks = renderedTasks.length < displayedTasks.length;
   const dragDisabled = !customOrderingEnabled || (isCustomView ? customViewState.sorting : preferenceState.sorting);
   const taskDragWrapperRef = useRef<HTMLDivElement>(null);
@@ -2503,9 +2447,6 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
       }
       setSelectedIds(new Set());
     } catch (err) {
-      // The optimistic rollback restores the rows; merge the deleted IDs back
-      // so the failed delete can be retried without discarding rows the user
-      // selected while the request was in flight.
       setSelectedIds((current) => new Set([...current, ...ids]));
       setDeleteError(err instanceof Error ? err.message : "Could not delete the selected tasks.");
     } finally {
@@ -2518,10 +2459,6 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
     setExportingSelection(true);
     try {
       const selectedTasks = tasks.filter((t: any) => selectedIds.has(t._id));
-      // List rows carry the confirmer id but not their email. Resolve it from
-      // the enriched member lists the page already holds; if it cannot be
-      // resolved, both export cells stay blank so a re-import leaves the
-      // confirmer unchanged instead of clearing it with a "No".
       const memberEmails = new Map<string, string>();
       for (const member of [...(assignable ?? []), ...(filterableAssignees ?? [])]) {
         const membershipId = member?.membership?._id;
@@ -2566,7 +2503,6 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
   }
 
   const openTaskDetails = useCallback((task: TaskRow) => {
-    // Seed the drawer preview so it paints before the detail query resolves.
     seedDetailPreview(`task:${activeCompanyId}:${kind}:${active?.membership._id}`, task._id, task);
     router.push(`${base}/${task._id}`);
   }, [activeCompanyId, active?.membership._id, base, kind, router]);
@@ -2579,7 +2515,6 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
     const timer = startInteraction(`task.${label}`);
     timer.paint();
     try {
-      // Send only the edited field so one cell save does not rewrite the row.
       const fields: Record<string, unknown> = {};
       if (patch.title !== undefined) fields.title = patch.title.trim();
       if (patch.description !== undefined) fields.description = patch.description;
@@ -2667,8 +2602,8 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
     if (dataReady && !isCustomView) preferenceController.saveSort(nextSort);
   }
 
-  const jdColumns = 5 + (showFrequencyColumn ? 1 : 0) + (showAssigneeColumn ? 1 : 0); // reference + title + optional frequency + optional assignee + status + time + quantity
-  const oneColumns = 5 + (showPriorityColumn ? 1 : 0) + (showAssigneeColumn ? 1 : 0); // reference + title + optional priority + optional assignee + status + date assigned + due
+  const jdColumns = 5 + (showFrequencyColumn ? 1 : 0) + (showAssigneeColumn ? 1 : 0);
+  const oneColumns = 5 + (showPriorityColumn ? 1 : 0) + (showAssigneeColumn ? 1 : 0);
   const filterCount = isCustomView ? Number(kind === "one" && !customShowOverdue) : [kind === "jd" && pausedFilter, !pausedFilter && statusFilter.length !== allStatusFilters.length, kind === "jd" ? frequency !== "all" : priorityFilter !== "all", assigneeFilter !== "all"].filter(Boolean).length;
   const hasOnlyDefaultStatusFilter = kind === "one" && filterCount === 1 && search.trim() === "" && statusFilter.length === oneTimeDefaultStatusFilters.length && oneTimeDefaultStatusFilters.every((filter) => statusFilter.includes(filter));
   const hasActiveFilters = isCustomView ? filterCount > 0 && orderedTasks.length > 0 : (filterCount > 0 || search.trim() !== "") && (allTasks.length > 0 || !hasOnlyDefaultStatusFilter);
@@ -3258,8 +3193,6 @@ function EvidenceSection({ kind, task, taskId }: { kind: Kind; task: any; taskId
   const required = task.evidenceRequired === true;
   const loading = evidenceQuery.status === "LoadingFirstPage";
   const currentCycleStart = kind === "jd" ? task.state?.currentCycleStart ?? null : null;
-  // A retired row can share the current cycleStart after a same-day schedule
-  // change; it is history, not evidence for the cycle the server now demands.
   const currentSubmitted = kind === "jd"
     ? currentCycleStart != null && entries.some((entry) => entry.cycleStart === currentCycleStart && entry.retiredAt == null)
     : entries.some((entry) => entry.retiredAt == null);
@@ -3439,8 +3372,6 @@ function TaskDetailContent({ kind, id }: { kind: Kind; id: string }) {
     previousEditingCommentIdRef.current = editingCommentId;
   }, [editingCommentBody, editingCommentId]);
 
-  // While the detail query resolves, paint from the seeded list-row preview.
-  // Editing stays disabled until the authoritative record arrives.
   const preview = data === undefined ? getDetailPreview<TaskRow>(`task:${activeCompanyId}:${kind}:${active?.membership._id}`, id) : undefined;
   const detailRows = useMemo<TaskRow[]>(() => {
     const task = data?.task ?? preview;
@@ -3449,8 +3380,6 @@ function TaskDetailContent({ kind, id }: { kind: Kind; id: string }) {
   const { allTasks, deadlineError } = useTaskDeadlineRows(detailRows, kind);
   if (!data && !preview) return <TaskDetailSkeleton />;
   const task = allTasks[0] as any;
-  // The seeded preview has no enriched confirmer: render nothing until the
-  // authoritative detail query arrives rather than guessing a name.
   const confirmer = data?.task?.confirmer as TaskRowAssignee | null | undefined;
   const confirmerIsMe = Boolean(data) && task.confirmerMembershipId === active?.membership._id;
 

@@ -46,8 +46,6 @@ function draft(overrides: Record<string, unknown> = {}) {
   };
 }
 
-// Commits the way the UI does: stage a preview of the file's drafts, then pass
-// the returned previewId so the commit is bound to the whole previewed file.
 async function commitImport(
   actor: ConvexTestActor,
   args: Omit<CommitArgs, "previewId" | "source" | "batchKey"> & { batchKey?: string },
@@ -168,7 +166,7 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
     const taskId = await admin.mutation(api.tasks.createOneTime, { companyId, title: "Filed", dueDate: Date.now() + 86_400_000, priority: "medium", assigneeMembershipIds: [adminMembershipId] });
-    await admin.mutation(api.tasks.completeOneTime, { companyId, taskId });
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId });
     const task = await admin.query(api.tasks.getOneTime, { companyId, taskId });
     const oneTimeDraft = { ...draft(), rowKey: "One-Time Tasks:2", sourceSheet: "One-Time Tasks", kind: "one_time" as const, reference: task.task.reference, title: "Filed", recurrence: null, dueDate: Date.now() - 86_400_000, priority: "critical" as const, status: "completed" as const, presentFields: ["reference", "dueDate", "priority", "status"] as ("reference" | "dueDate" | "priority" | "status")[], rawAssigneeText: "", assigneeEmails: [] };
     await commitImport(admin, {
@@ -235,27 +233,22 @@ describe("task import backend", () => {
     const admin = t.withIdentity(identity("admin"));
     const manager = t.withIdentity(identity("manager"));
 
-    // Admin creates 2 JD tasks: one for Branch A employee, one for Branch B employee
     await admin.mutation(api.tasks.createJd, { companyId, title: "Branch A Task", recurrence: "daily", assigneeMembershipIds: [empAMembershipId] });
     await admin.mutation(api.tasks.createJd, { companyId, title: "Branch B Task", recurrence: "daily", assigneeMembershipIds: [empBMembershipId] });
 
-    // Admin export gets all 2 tasks
     const adminExport = await admin.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts: { cursor: null, numItems: 50 } });
     expect(adminExport.page).toHaveLength(2);
 
-    // Manager export only gets the task in Branch A (their managed branch)
     const managerExport = await manager.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts: { cursor: null, numItems: 50 } });
     expect(managerExport.page).toHaveLength(1);
     expect(managerExport.page[0].title).toBe("Branch A Task");
 
-    // Manager preview with Branch A employee is valid
     const validPreview = await manager.mutation(api.taskImports.previewTaskImport, {
       companyId, kind: "jd", drafts: [draft({ reference: "JD-003", rawAssigneeText: "empa@example.com", assigneeEmails: ["empa@example.com"] })],
     });
     expect(validPreview.rows[0].operation).toBe("create");
     expect(validPreview.rows[0].proposedAssigneeMembershipIds).toEqual([empAMembershipId]);
 
-    // Manager preview with Branch B employee (outside scope) fails to resolve assignee
     const outOfScopePreview = await manager.mutation(api.taskImports.previewTaskImport, {
       companyId, kind: "jd", drafts: [draft({ reference: "JD-004", rawAssigneeText: "empb@example.com", assigneeEmails: ["empb@example.com"] })],
     });
@@ -408,8 +401,7 @@ describe("task import backend", () => {
     const rescheduled = await admin.query(api.tasks.getOneTime, { companyId, taskId });
     expect(rescheduled.task.state).toMatchObject({ rawStatus: "due", isOverdue: false });
     expect(rescheduled.task.overdueAt).toBeUndefined();
-    // Imported status is still ignored; rescheduling only removes the overdue overlay.
-    await expect(admin.mutation(api.tasks.completeOneTime, { companyId, taskId })).resolves.toBeNull();
+    await expect(admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId, taskId })).resolves.toBeNull();
   });
 
   test("imports never change one-time task status or log status_changed", async () => {
@@ -437,11 +429,9 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // New tasks default to not requiring evidence.
     const plainId = await admin.mutation(api.tasks.createJd, { companyId, title: "Plain", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
     expect((await admin.query(api.tasks.getJd, { companyId, taskId: plainId })).task.evidenceRequired).toBeUndefined();
 
-    // Create with Yes.
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "evidence-create", batchKey: "batch-1",
       rows: [{
@@ -453,7 +443,6 @@ describe("task import backend", () => {
     const created = (await admin.query(api.tasks.listJdRows, { companyId, search: "Evidence task", paginationOpts: { numItems: 10, cursor: null } })).page[0];
     expect(created.evidenceRequired).toBe(true);
 
-    // A blank column preserves the existing value on update.
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "evidence-blank", batchKey: "batch-1",
       rows: [{
@@ -467,7 +456,6 @@ describe("task import backend", () => {
     expect(preserved.task.title).toBe("Renamed");
     expect(preserved.task.evidenceRequired).toBe(true);
 
-    // No clears the flag.
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "evidence-clear", batchKey: "batch-1",
       rows: [{
@@ -479,7 +467,6 @@ describe("task import backend", () => {
     });
     expect((await admin.query(api.tasks.getJd, { companyId, taskId: created._id })).task.evidenceRequired).toBeUndefined();
 
-    // The one-time branch applies the same create/clear semantics.
     const oneTimeDraft = {
       ...draft(),
       rowKey: "One-Time Tasks:2",
@@ -512,7 +499,6 @@ describe("task import backend", () => {
     });
     expect((await admin.query(api.tasks.getOneTime, { companyId, taskId: oneTime._id })).task.evidenceRequired).toBeUndefined();
 
-    // A present cell that normalized to neither Yes nor No blocks the row.
     const blocked = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId, kind: "jd",
       drafts: [draft({ reference: "JD-003", evidenceRequired: null, presentFields: ["reference", "title", "recurrence", "assignees", "evidenceRequired"] })],
@@ -526,7 +512,6 @@ describe("task import backend", () => {
     const admin = t.withIdentity(identity("admin"));
     const employee = t.withIdentity(identity("employee"));
 
-    // Yes plus a valid email creates a task with that confirmer.
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "confirm-create", batchKey: "batch-1",
       rows: [{
@@ -538,12 +523,10 @@ describe("task import backend", () => {
     const created = (await admin.query(api.tasks.listJdRows, { companyId, search: "Signed off", paginationOpts: { numItems: 10, cursor: null } })).page[0];
     expect(created.confirmerMembershipId).toBe(managerMembershipId);
 
-    // The submission waits on the imported confirmer.
-    await employee.mutation(api.tasks.completeJd, { companyId, taskId: created._id });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId: created._id });
     const pending = async () => await t.run(async (ctx) => await ctx.db.query("taskConfirmationRequests").withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", "jd").eq("taskId", created._id)).first());
     expect((await pending())?.confirmerMembershipId).toBe(managerMembershipId);
 
-    // A blank column preserves the confirmer on update.
     const submitted = await admin.query(api.tasks.getJd, { companyId, taskId: created._id });
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "confirm-blank", batchKey: "batch-1",
@@ -551,7 +534,6 @@ describe("task import backend", () => {
     });
     expect((await pending())?.confirmerMembershipId).toBe(managerMembershipId);
 
-    // Re-pointing follows the same path as a task edit.
     const renamed = await admin.query(api.tasks.getJd, { companyId, taskId: created._id });
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "confirm-repoint", batchKey: "batch-1",
@@ -559,14 +541,12 @@ describe("task import backend", () => {
     });
     expect((await pending())?.confirmerMembershipId).toBe(adminMembershipId);
 
-    // Clearing while a submission is pending is refused; it must be resolved first.
     const repointed = await admin.query(api.tasks.getJd, { companyId, taskId: created._id });
     await expect(commitImport(admin, {
       companyId, kind: "jd", importKey: "confirm-clear", batchKey: "batch-1",
       rows: [{ include: true, expectedUpdatedAt: repointed.task.updatedAt, selectedAssigneeMembershipIds: null, draft: draft({ reference: "JD-010", confirmationRequired: false, presentFields: ["reference", "confirmationRequired"], rawAssigneeText: "", assigneeEmails: [] }) }],
     })).rejects.toThrow("Confirm or send back the pending submissions before turning off confirmation.");
 
-    // The re-pointed confirmer resolves it, then the clear is a plain edit.
     const request = (await admin.query(api.tasks.listAwaitingConfirmation, { companyId, taskType: "jd" })).rows[0];
     await admin.mutation(api.tasks.sendBackTaskCompletion, { companyId, requestId: request._id });
     expect(await pending()).toBeNull();
@@ -623,7 +603,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId, managerMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
     const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Keep the confirmer", recurrence: "daily", assigneeMembershipIds: [adminMembershipId], confirmerMembershipId: managerMembershipId });
-    // The confirmer role loses the capability after the task was configured.
     await t.run(async (ctx) => {
       await ctx.db.insert("roles", { companyId, name: "Manager", capabilities: defaultRoleCapabilities.Manager.filter((capability) => capability !== "tasks:confirm"), createdAt: Date.now(), updatedAt: Date.now() });
     });
@@ -661,11 +640,9 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // 1. Create JD and One-time tasks with description and notes
     const jdId = await admin.mutation(api.tasks.createJd, { companyId, title: "JD with notes", description: "Initial JD description", notes: "Initial JD note", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
     const otId = await admin.mutation(api.tasks.createOneTime, { companyId, title: "OT with notes", description: "Initial OT description", notes: "Initial OT note", priority: "high", dueDate: Date.now() + 86_400_000, assigneeMembershipIds: [adminMembershipId] });
 
-    // 2. Verify exportRows includes description and notes for both kinds
     const jdExport = await admin.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts: { cursor: null, numItems: 50 } });
     expect(jdExport.page).toContainEqual(expect.objectContaining({ title: "JD with notes", description: "Initial JD description", notes: "Initial JD note" }));
     expect(jdExport.page[0]).not.toHaveProperty("status");
@@ -674,7 +651,6 @@ describe("task import backend", () => {
     expect(otExport.page).toContainEqual(expect.objectContaining({ title: "OT with notes", description: "Initial OT description", notes: "Initial OT note" }));
     expect(otExport.page[0]).not.toHaveProperty("status");
 
-    // 3. Create task via import with description and notes
     const importCreateRes = await commitImport(admin, {
       companyId, kind: "jd", importKey: "import-notes-create", batchKey: "batch-1", 
       rows: [{
@@ -694,7 +670,6 @@ describe("task import backend", () => {
     expect(createdTasks.page[0].description).toBe("Created description via import");
     expect(createdTasks.page[0].notes).toBe("Created via import");
 
-    // 4. Update existing task description and notes via import
     const existingJd = await admin.query(api.tasks.getJd, { companyId, taskId: jdId });
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "import-notes-update", batchKey: "batch-1", 
@@ -717,7 +692,6 @@ describe("task import backend", () => {
     expect(updatedJd.task.description).toBe("Updated JD description via import");
     expect(updatedJd.task.notes).toBe("Updated JD note via import");
 
-    // 5. One-time create and update via import also apply description
     const otCreateRes = await commitImport(admin, {
       companyId, kind: "one_time", importKey: "import-ot-desc-create", batchKey: "batch-1", 
       rows: [{
@@ -766,7 +740,6 @@ describe("task import backend", () => {
     const completions = await t.run(async (ctx) => await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect());
     expect(completions).toMatchObject([{ retiredAt: expect.any(Number) }]);
 
-    // The manual edit path resets the cycle the same way.
     const manualTaskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Manual coincident", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId: manualTaskId, cycleStart: newCycleStart, completedAt: Date.now() });
@@ -775,7 +748,6 @@ describe("task import backend", () => {
     const manualUpdated = await admin.query(api.tasks.getJd, { companyId, taskId: manualTaskId });
     expect(manualUpdated.task.state.rawStatus).toBe("due");
 
-    // updateJdFields (inline/detail editors, AI update tool) resets the same way
     const fieldsTaskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Fields coincident", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId: fieldsTaskId, cycleStart: newCycleStart, completedAt: Date.now() });
@@ -789,7 +761,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Preview import with non-existent code JD-050
     const preview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -798,7 +769,6 @@ describe("task import backend", () => {
     expect(preview.rows[0].operation).toBe("create");
     expect(preview.rows[0].reference).toBe("JD-050");
 
-    // Commit import with non-existent code JD-050
     const commitRes = await commitImport(admin, {
       companyId,
       kind: "jd",
@@ -814,12 +784,10 @@ describe("task import backend", () => {
     expect(commitRes.created).toBe(1);
     expect(commitRes.taskReferences).toEqual(["JD-050"]);
 
-    // Verify task exists with exact code JD-050
     const tasks = await admin.query(api.tasks.listJdRows, { companyId, paginationOpts: { numItems: 10, cursor: null } });
     expect(tasks.page[0].reference).toBe("JD-050");
     expect(tasks.page[0].title).toBe("Custom Code Task");
 
-    // Verify that subsequent manual task creation via nextReference allocates JD-051, avoiding collision
     const nextManualId = await admin.mutation(api.tasks.createJd, {
       companyId,
       title: "Subsequent Manual Task",
@@ -834,7 +802,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Create a task
     const taskId = await admin.mutation(api.tasks.createJd, {
       companyId,
       title: "Initial Title",
@@ -844,7 +811,6 @@ describe("task import backend", () => {
     const created = await admin.query(api.tasks.getJd, { companyId, taskId });
     expect(created.task.reference).toBe("JD-001");
 
-    // Preview import with existing code JD-001
     const preview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -853,7 +819,6 @@ describe("task import backend", () => {
     expect(preview.rows[0].operation).toBe("update");
     expect(preview.rows[0].reference).toBe("JD-001");
 
-    // Commit update
     const commitRes = await commitImport(admin, {
       companyId,
       kind: "jd",
@@ -879,7 +844,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Missing / empty task code
     const missingPreview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -888,7 +852,6 @@ describe("task import backend", () => {
     expect(missingPreview.rows[0].operation).toBe("blocked");
     expect(missingPreview.rows[0].errors).toContain("Task code is required and must match JD-001.");
 
-    // Wrong prefix for JD (e.g. TSK-001)
     const wrongPrefixPreview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -897,7 +860,6 @@ describe("task import backend", () => {
     expect(wrongPrefixPreview.rows[0].operation).toBe("blocked");
     expect(wrongPrefixPreview.rows[0].errors).toContain("Code must match JD-001.");
 
-    // Wrong prefix for One-Time (e.g. JD-001)
     const oneTimeDraft = {
       ...draft(),
       rowKey: "One-Time Tasks:2",
@@ -917,7 +879,6 @@ describe("task import backend", () => {
     expect(wrongOneTimePrefix.rows[0].operation).toBe("blocked");
     expect(wrongOneTimePrefix.rows[0].errors).toContain("Code must match TSK-001.");
 
-    // Invalid format (less than 3 digits, or non-numeric)
     const malformedPreview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -926,7 +887,6 @@ describe("task import backend", () => {
     expect(malformedPreview.rows[0].operation).toBe("blocked");
     expect(malformedPreview.rows[0].errors).toContain("Code must match JD-001.");
 
-    // Direct commit with invalid format throws
     await expect(commitImport(admin, {
       companyId,
       kind: "jd",
@@ -947,14 +907,12 @@ describe("task import backend", () => {
       const now = Date.now();
       const empUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|importer", email: "importer@example.com", firstName: "Importer", createdAt: now, updatedAt: now });
       const membershipId = await ctx.db.insert("companyMemberships", { companyId, userId: empUserId, role: "Importer", active: true, createdAt: now, updatedAt: now });
-      // Custom role grants tasks:jd:import but NOT tasks:jd:create
       await ctx.db.insert("roles", { companyId, name: "Importer", capabilities: [...defaultRoleCapabilities.Employee, "tasks:jd:import"], createdAt: now, updatedAt: now });
       return { employeeMembershipId: membershipId };
     });
 
     const importer = t.withIdentity(identity("importer"));
 
-    // Preview non-existent code JD-999
     const preview = await importer.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -963,7 +921,6 @@ describe("task import backend", () => {
     expect(preview.rows[0].operation).toBe("blocked");
     expect(preview.rows[0].errors).toContain("You do not have permission to create tasks for this task kind.");
 
-    // Commit fails
     await expect(commitImport(importer, {
       companyId,
       kind: "jd",
@@ -980,7 +937,7 @@ describe("task import backend", () => {
 
   test("user cannot update a task outside their permissions or use an existing task code outside their permissions", async () => {
     const t = convexTest(schema, modules);
-    const { companyId, managerMembershipId, empAMembershipId, empBMembershipId, jdTaskBId } = await t.run(async (ctx) => {
+    const { companyId, empAMembershipId, empBMembershipId, jdTaskBId } = await t.run(async (ctx) => {
       const now = Date.now();
       const companyId = await ctx.db.insert("companies", { name: "Branch Corp", createdAt: now });
       const adminUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|admin", email: "admin@example.com", firstName: "Admin", createdAt: now, updatedAt: now });
@@ -1000,7 +957,6 @@ describe("task import backend", () => {
       await ctx.db.insert("userBranchAssignments", { companyId, membershipId: empAMembershipId, branchId: branchA });
       await ctx.db.insert("userBranchAssignments", { companyId, membershipId: empBMembershipId, branchId: branchB });
 
-      // Create a task assigned to Branch B employee
       const jdTaskBId = await ctx.db.insert("jdTasks", {
         companyId,
         reference: "JD-001",
@@ -1020,19 +976,15 @@ describe("task import backend", () => {
 
     const manager = t.withIdentity(identity("manager"));
 
-    // Manager (who has create permission, but only update:managed) tries to import code JD-001
-    // JD-001 already exists for Branch B (outside manager's managed branch)
     const preview = await manager.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
       drafts: [draft({ reference: "JD-001", title: "Hijack Task", rawAssigneeText: "empa@example.com", assigneeEmails: ["empa@example.com"] })],
     });
 
-    // Operation must be BLOCKED, not create, not update
     expect(preview.rows[0].operation).toBe("blocked");
     expect(preview.rows[0].errors).toContain("Task code belongs to an existing task that you do not have permission to edit.");
 
-    // Commit must fail
     await expect(commitImport(manager, {
       companyId,
       kind: "jd",
@@ -1046,7 +998,6 @@ describe("task import backend", () => {
       }],
     })).rejects.toThrow(/Task code belongs to an existing task that you do not have permission to edit/);
 
-    // Verify task in Branch B is unchanged
     const originalTask = await t.run(async (ctx) => await ctx.db.get(jdTaskBId));
     expect(originalTask?.title).toBe("Branch B Task");
     expect(originalTask?.assigneeMembershipIds).toEqual([empBMembershipId]);
@@ -1054,7 +1005,7 @@ describe("task import backend", () => {
 
   test("user cannot assign a task to someone outside their assignable scope", async () => {
     const t = convexTest(schema, modules);
-    const { companyId, managerMembershipId, empAMembershipId, empBMembershipId } = await t.run(async (ctx) => {
+    const { companyId } = await t.run(async (ctx) => {
       const now = Date.now();
       const companyId = await ctx.db.insert("companies", { name: "Branch Scope Corp", createdAt: now });
       const managerUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|mgr", email: "mgr@example.com", firstName: "Mgr", createdAt: now, updatedAt: now });
@@ -1077,7 +1028,6 @@ describe("task import backend", () => {
 
     const manager = t.withIdentity(identity("mgr"));
 
-    // Manager assigns to userb (in Branch B, outside scope)
     const preview = await manager.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -1086,7 +1036,6 @@ describe("task import backend", () => {
     expect(preview.rows[0].operation).toBe("blocked");
     expect(preview.rows[0].errors).toContain('Assignee "userb@example.com" is outside your assignable scope.');
 
-    // Direct commit must also fail
     await expect(commitImport(manager, {
       companyId,
       kind: "jd",
@@ -1105,16 +1054,13 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Create 2 tasks
     await admin.mutation(api.tasks.createJd, { companyId, title: "Task 1", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
     await admin.mutation(api.tasks.createJd, { companyId, title: "Task 2", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
 
-    // Export rows
     const exportResult = await admin.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts: { cursor: null, numItems: 50 } });
     expect(exportResult.page).toHaveLength(2);
     expect(exportResult.page.map((p) => p.reference)).toEqual(["JD-001", "JD-002"]);
 
-    // Re-import the exported rows with modified titles
     const drafts = exportResult.page.map((row, index) => draft({
       rowKey: `JD Tasks:${index + 2}`,
       reference: row.reference,
@@ -1142,7 +1088,6 @@ describe("task import backend", () => {
       })),
     });
 
-    // Verify still exactly 2 tasks, updated in place
     const tasks = await admin.query(api.tasks.listJdRows, { companyId, paginationOpts: { numItems: 10, cursor: null } });
     expect(tasks.page).toHaveLength(2);
     const titles = tasks.page.map((p) => p.title);
@@ -1154,7 +1099,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Preview with unsafe numeric suffix
     const preview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -1165,7 +1109,6 @@ describe("task import backend", () => {
     expect(preview.rows[1].operation).toBe("blocked");
     expect(preview.rows[1].errors).toContain("Code must match JD-001.");
 
-    // Commit with unsafe numeric suffix fails
     await expect(commitImport(admin, {
       companyId,
       kind: "jd",
@@ -1179,7 +1122,6 @@ describe("task import backend", () => {
       }],
     })).rejects.toThrow(/Code must match JD-001/);
 
-    // Direct call to syncReferenceCounter ignores unsafe numbers without polluting counter
     await t.run(async (ctx) => {
       await syncReferenceCounter(ctx, companyId, "jd", "JD-9007199254740992");
       await syncReferenceCounter(ctx, companyId, "jd", "JD-99999999999999999999");
@@ -1195,7 +1137,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // 1. Preview and commit largest valid 15-digit code JD-999999999999999
     const maxRef = `JD-${MAX_REFERENCE_NUMBER}`;
     const preview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
@@ -1219,7 +1160,6 @@ describe("task import backend", () => {
     });
     expect(commitRes.taskReferences).toEqual([maxRef]);
 
-    // Counter must have synced to MAX_REFERENCE_NUMBER
     const counter = await t.run(async (ctx) => {
       return await ctx.db
         .query("referenceCounters")
@@ -1228,7 +1168,6 @@ describe("task import backend", () => {
     });
     expect(counter?.lastNumber).toBe(MAX_REFERENCE_NUMBER);
 
-    // 2. Re-import of the max-code task succeeds (round trip invariant preserved)
     const reimportPreview = await admin.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -1237,7 +1176,6 @@ describe("task import backend", () => {
     expect(reimportPreview.rows[0].operation).toBe("update");
     expect(reimportPreview.rows[0].errors).toEqual([]);
 
-    // 3. Attempting subsequent manual creation caps allocation and throws instead of generating invalid 16-digit code JD-1000000000000000
     await expect(admin.mutation(api.tasks.createJd, {
       companyId,
       title: "Overflow Task",
@@ -1245,12 +1183,10 @@ describe("task import backend", () => {
       assigneeMembershipIds: [adminMembershipId],
     })).rejects.toThrow(/Reference limit reached for jd/);
 
-    // 4. Directly calling nextReference also throws when capped
     await expect(t.run(async (ctx) => {
       return await nextReference(ctx, companyId, "jd");
     })).rejects.toThrow(/Reference limit reached for jd/);
 
-    // 5. Capping also applies to one_time and sop
     await expect(t.run(async (ctx) => {
       await ctx.db.insert("referenceCounters", { companyId, kind: "one_time", lastNumber: MAX_REFERENCE_NUMBER });
       return await nextReference(ctx, companyId, "one_time");
@@ -1261,7 +1197,6 @@ describe("task import backend", () => {
       return await nextReference(ctx, companyId, "sop");
     })).rejects.toThrow(/Reference limit reached for sop/);
 
-    // 6. When counter is at MAX_REFERENCE_NUMBER - 1, nextReference successfully allocates MAX_REFERENCE_NUMBER
     const atBoundary = await t.run(async (ctx) => {
       await ctx.db.patch(counter!._id, { lastNumber: MAX_REFERENCE_NUMBER - 1 });
       return await nextReference(ctx, companyId, "jd");
@@ -1273,7 +1208,6 @@ describe("task import backend", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Insert task directly with JD-100 and counter at 10
     const { updatedAt } = await t.run(async (ctx) => {
       const now = Date.now();
       await ctx.db.insert("referenceCounters", { companyId, kind: "jd", lastNumber: 10 });
@@ -1293,7 +1227,6 @@ describe("task import backend", () => {
       return { taskId, updatedAt: now };
     });
 
-    // Import an update for JD-100
     const result = await commitImport(admin, {
       companyId,
       kind: "jd",
@@ -1309,7 +1242,6 @@ describe("task import backend", () => {
     });
     expect(result.updated).toBe(1);
 
-    // Counter must have synced to 100
     const counter = await t.run(async (ctx) => {
       return await ctx.db
         .query("referenceCounters")
@@ -1318,7 +1250,6 @@ describe("task import backend", () => {
     });
     expect(counter?.lastNumber).toBe(100);
 
-    // Subsequent manual creation should allocate JD-101 without collision
     const nextManualId = await admin.mutation(api.tasks.createJd, {
       companyId,
       title: "New Manual Task",
@@ -1333,7 +1264,6 @@ describe("task import backend", () => {
     const { t, companyId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Insert 505 memberships in the company
     const { member505Id } = await t.run(async (ctx) => {
       const now = Date.now();
       let targetId: any = null;
@@ -1416,7 +1346,6 @@ describe("task import backend", () => {
 
     const selfUser = t.withIdentity(identity("selfonly"));
 
-    // Preview with own email resolves to self
     const previewSelf = await selfUser.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -1426,7 +1355,6 @@ describe("task import backend", () => {
     expect(previewSelf.rows[0].proposedAssigneeMembershipIds).toEqual([selfMembershipId]);
     expect(previewSelf.rows[0].errors).toEqual([]);
 
-    // Preview with someone else's email is blocked as outside assignable scope
     const previewOther = await selfUser.mutation(api.taskImports.previewTaskImport, {
       companyId,
       kind: "jd",
@@ -1435,7 +1363,6 @@ describe("task import backend", () => {
     expect(previewOther.rows[0].operation).toBe("blocked");
     expect(previewOther.rows[0].errors).toContain('Assignee "admin@example.com" is outside your assignable scope.');
 
-    // Commit with self assignee succeeds
     const commitRes = await selfUser.mutation(api.taskImports.commitTaskImportBatch, {
       companyId,
       kind: "jd",
@@ -1470,7 +1397,6 @@ describe("task import backend", () => {
     const paused = await admin.query(api.tasks.getJd, { companyId, taskId });
     expect(paused.task.pausedAt).toBeTypeOf("number");
     expect(paused.task.state.status).toBe("Inactive");
-    // Inactive rows are hidden from the list and discovery, but exported with isActive: false.
     expect((await admin.query(api.tasks.listJdRows, { companyId, paginationOpts: { numItems: 10, cursor: null } })).page).toEqual([]);
     expect((await admin.query(api.analytics.summary, { companyId })).jdTaskCount).toBe(0);
     expect((await admin.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts: { numItems: 10, cursor: null } })).page).toMatchObject([{ reference: task.task.reference, isActive: false }]);
@@ -1513,8 +1439,6 @@ describe("task import backend", () => {
       await ctx.db.insert("managerBranchScopes", { companyId, managerMembershipId, branchId: branchA, updatedAt: now });
       await ctx.db.insert("userBranchAssignments", { companyId, membershipId: empAMembershipId, branchId: branchA });
       await ctx.db.insert("userBranchAssignments", { companyId, membershipId: empBMembershipId, branchId: branchB });
-      // The manager may assign anyone and update in-scope tasks, but lifecycle
-      // grants never widen past the managed scope.
       await ctx.db.insert("roles", { companyId, name: "Manager", capabilities: ["tasks:jd:import", "tasks:jd:view:managed", "tasks:jd:update:managed", "tasks:jd:assign:any", "tasks:jd:pause", "tasks:jd:resume"], createdAt: now, updatedAt: now });
       const taskId = await ctx.db.insert("jdTasks", { companyId, reference: "JD-001", title: "Branch A Task", recurrence: "daily", assigneeMembershipIds: [empAMembershipId], createdByMembershipId: adminMembershipId, createdAt: now, updatedAt: now, cycleStartedAt: now, status: "due", statusCycleStart: now });
       return { companyId, taskId, taskRef: "JD-001" };
@@ -1523,13 +1447,10 @@ describe("task import backend", () => {
     const admin = t.withIdentity(identity("admin"));
     const task = await admin.query(api.tasks.getJd, { companyId, taskId });
 
-    // In-scope task stays in-scope on lifecycle alone.
     const inScopeDraft = draft({ reference: taskRef, isActive: false, presentFields: ["reference", "isActive"], rawAssigneeText: "", assigneeEmails: [] });
     const okPreview = await manager.mutation(api.taskImports.previewTaskImport, { companyId, kind: "jd", drafts: [inScopeDraft] });
     expect(okPreview.rows[0].errors).toEqual([]);
 
-    // Reassigning the same task out of scope in the same row must fail the
-    // lifecycle check — the check has to look at the proposed assignees.
     const escapeDraft = draft({ reference: taskRef, isActive: false, presentFields: ["reference", "assignees", "isActive"], rawAssigneeText: "empb@example.com", assigneeEmails: ["empb@example.com"] });
     const preview = await manager.mutation(api.taskImports.previewTaskImport, { companyId, kind: "jd", drafts: [escapeDraft] });
     expect(preview.rows[0].errors).toContain("You do not have permission to make this task inactive.");
@@ -1568,7 +1489,6 @@ describe("task import backend", () => {
   test("creating and editing inactive state via import requires the matching lifecycle capability", async () => {
     const { t, companyId } = await seed();
     const admin = t.withIdentity(identity("admin"));
-    // Creating an already-inactive task needs the same permission as making one inactive.
     const inactiveDraft = draft({ reference: "JD-050", isActive: false, presentFields: ["reference", "title", "recurrence", "assignees", "isActive"] });
     await commitImport(admin, {
       companyId, kind: "jd", importKey: "import-create-inactive", batchKey: "batch-1", 
@@ -1576,7 +1496,6 @@ describe("task import backend", () => {
     });
     expect((await admin.query(api.tasks.listJdRows, { companyId, paused: true, paginationOpts: { numItems: 10, cursor: null } })).page).toMatchObject([{ reference: "JD-050", state: { status: "Inactive" } }]);
 
-    // An importer with update:any + resume but no pause can reactivate yet cannot inactivate.
     await t.run(async (ctx) => {
       const now = Date.now();
       const userId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|importer", email: "importer@example.com", firstName: "Importer", createdAt: now, updatedAt: now });
@@ -1693,7 +1612,6 @@ describe("all-or-nothing imports", () => {
     expect(result).toMatchObject({ created: 3, updated: 0, skipped: 0, failed: 0 });
     expect(result.taskReferences).toEqual(["JD-001", "JD-002", "JD-003"]);
     expect(await countJdTasks(t, companyId)).toBe(3);
-    // The staged preview is consumed by the commit.
     expect(await countPreviews(t, companyId)).toBe(0);
   });
 
@@ -1705,13 +1623,11 @@ describe("all-or-nothing imports", () => {
 
     const preview = await admin.mutation(api.taskImports.previewTaskImport, { companyId, kind: "jd", drafts: [good, other] });
 
-    // A subset of the file cannot commit: the row count diverges.
     await expect(admin.mutation(api.taskImports.commitTaskImportBatch, {
       companyId, kind: "jd", importKey: "import-subset", batchKey: "batch-1", source: "cendro", previewId: preview.previewId,
       rows: [{ include: true, selectedAssigneeMembershipIds: [adminMembershipId], draft: good }],
     })).rejects.toThrow(/do not match the previewed file/);
 
-    // An altered draft cannot commit either: the fingerprint diverges.
     await expect(admin.mutation(api.taskImports.commitTaskImportBatch, {
       companyId, kind: "jd", importKey: "import-altered", batchKey: "batch-1", source: "cendro", previewId: preview.previewId,
       rows: [
@@ -1720,7 +1636,6 @@ describe("all-or-nothing imports", () => {
       ],
     })).rejects.toThrow(/do not match the previewed file/);
 
-    // A preview issued to another member cannot be reused either.
     await t.run(async (ctx) => {
       const now = Date.now();
       const userId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|admin2", email: "admin2@example.com", firstName: "Admin2", createdAt: now, updatedAt: now });
@@ -1743,8 +1658,6 @@ describe("all-or-nothing imports", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Ten existing daily tasks a few cycles behind exercise recordMissedJdCycles
-    // inside the same single commit.
     const updateRows = [];
     let firstTaskId: Id<"jdTasks"> | null = null;
     for (let i = 0; i < 10; i += 1) {
@@ -1783,8 +1696,6 @@ describe("all-or-nothing imports", () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));
 
-    // Ten tasks ~400 days behind on a daily recurrence each hit the 200-cycle
-    // catch-up cap: 10 x 400 + 40 fixed estimated lookups exceeds the bound.
     const rows = [];
     for (let i = 0; i < 10; i += 1) {
       const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: `Stale ${i}`, recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
@@ -1805,7 +1716,6 @@ describe("all-or-nothing imports", () => {
       rows,
     })).rejects.toThrow(/more work than one import can process/);
 
-    // Nothing was written: titles are unchanged and there is no receipt.
     const firstTaskId = await t.run(async (ctx) =>
       (await ctx.db.query("jdTasks").withIndex("by_company", (q) => q.eq("companyId", companyId)).first())!._id
     );
@@ -1839,14 +1749,12 @@ describe("all-or-nothing imports", () => {
       rows: [{ include: true, selectedAssigneeMembershipIds: [adminMembershipId], draft: draft({ reference: "JD-001" }) }],
     });
 
-    // Same batchKey replays the receipt idempotently.
     const replay = await commitImport(admin, {
       companyId, kind: "jd", importKey: "import-once", batchKey: "import-once:0", 
       rows: [{ include: true, selectedAssigneeMembershipIds: [adminMembershipId], draft: draft({ reference: "JD-001" }) }],
     });
     expect(replay.created).toBe(1);
 
-    // A different batch under the same key can never double-apply rows.
     await expect(commitImport(admin, {
       companyId, kind: "jd", importKey: "import-once", batchKey: "import-once:1", 
       rows: [{ include: true, selectedAssigneeMembershipIds: [adminMembershipId], draft: draft({ rowKey: "JD Tasks:3", sourceRow: 3, reference: "JD-002" }) }],

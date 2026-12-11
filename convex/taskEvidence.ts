@@ -7,14 +7,8 @@ export type EvidenceTaskType = "jd" | "one_time";
 
 export const MAX_EVIDENCE_FILES = 5;
 export const MAX_EVIDENCE_TEXT_LENGTH = 5_000;
-// Upload URLs and their claims are short-lived. Evidence uses the same claim
-// table and TTL as task attachments so expired evidence uploads cannot be
-// submitted long after the URL stopped working.
 export const TASK_UPLOAD_CLAIM_TTL_MS = 2 * 60 * 60 * 1000;
 
-// Deleting one evidence row costs up to two index queries per file plus one
-// blob-ref query (11 at the 5-file cap), and a transaction may read 4,096
-// index ranges. 50 rows keeps the worst case near 550; the purge re-schedules.
 const EVIDENCE_DELETE_BATCH = 50;
 const ACTIVE_EVIDENCE_LIMIT = 10;
 
@@ -31,17 +25,10 @@ export const evidenceInputValidator = v.object({
 export type EvidenceInput = Infer<typeof evidenceInputValidator>;
 type EvidenceFile = Doc<"taskEvidence">["files"][number];
 
-/**
- * True when a submission carries the evidence already recorded for the task,
- * so a retried completion stays idempotent. Upload claims are consumed on save,
- * so identity is the normalized text plus the stored blobs.
- */
 export function evidenceMatchesSubmission(row: Doc<"taskEvidence">, evidence: EvidenceInput) {
   if ((row.text ?? "") !== (evidence.text?.trim() ?? "")) return false;
   const files = evidence.files ?? [];
   const submitted = new Set(files.map((file) => file.storageId));
-  // Stored files are unique (validation rejects duplicates), so a repeated id
-  // is a different payload even when it only names blobs the task owns.
   if (submitted.size !== files.length) return false;
   if (files.length !== row.files.length) return false;
   const stored = new Set(row.files.map((file) => file.storageId));
@@ -53,11 +40,6 @@ export type ValidatedEvidence = {
   files: (EvidenceFile & { claimId: Id<"taskUploadClaims"> })[];
 };
 
-/**
- * True when a blob is already owned by task data. Cleanup paths must consult
- * this before deleting storage; evidence files live in an array, so the
- * indexed child table supplies the storageId lookup.
- */
 export async function isBlobReferenced(ctx: QueryCtx | MutationCtx, storageId: Id<"_storage">) {
   const [attached, evidenced] = await Promise.all([
     ctx.db.query("taskAttachments").withIndex("by_storageId", (q) => q.eq("storageId", storageId)).first(),
@@ -66,12 +48,6 @@ export async function isBlobReferenced(ctx: QueryCtx | MutationCtx, storageId: I
   return Boolean(attached || evidenced);
 }
 
-/**
- * Turns client evidence into the stored shape. Storage metadata is the source
- * of truth for content type and size, and every file must come from an
- * unexpired claim owned by the acting member in this company that has already
- * been bound to this exact blob.
- */
 export async function validateEvidenceInput(
   ctx: MutationCtx,
   args: {
@@ -104,8 +80,6 @@ export async function validateEvidenceInput(
     if (!claim || claim.companyId !== args.companyId || claim.membershipId !== args.membershipId) {
       throw new ConvexError("Evidence upload claim not found.");
     }
-    // An unbound claim is not proof that this blob came from its upload URL;
-    // binding happens through bindEvidenceUploadClaim before submission.
     if (claim.storageId !== file.storageId) {
       throw new ConvexError("Evidence upload claim is bound to a different file.");
     }
@@ -127,7 +101,6 @@ export async function validateEvidenceInput(
   return { text: text || undefined, files: validated };
 }
 
-/** Inserts the evidence row and consumes its upload claims in the caller's transaction. */
 export async function storeTaskEvidence(
   ctx: MutationCtx,
   args: {
@@ -164,7 +137,6 @@ export async function storeTaskEvidence(
   }
 }
 
-/** The submitted evidence for a JD cycle, or for a one-time task's completion. */
 export async function activeTaskEvidence(
   ctx: QueryCtx | MutationCtx,
   taskType: EvidenceTaskType,
@@ -186,7 +158,6 @@ export async function activeTaskEvidence(
     .first();
 }
 
-/** Marks the evidence for a superseded JD cycle as history. */
 export async function retireTaskEvidenceAtCycle(
   ctx: MutationCtx,
   taskId: Id<"jdTasks">,
@@ -199,8 +170,6 @@ export async function retireTaskEvidenceAtCycle(
 
 async function deleteEvidenceRow(ctx: MutationCtx, row: Doc<"taskEvidence">) {
   for (const file of row.files) {
-    // Evidence files cannot also be attachments or other evidence, but legacy
-    // data may overlap; never delete a blob another row still references.
     const [attached, otherEvidence] = await Promise.all([
       ctx.db.query("taskAttachments").withIndex("by_storageId", (q) => q.eq("storageId", file.storageId)).first(),
       ctx.db
@@ -219,7 +188,6 @@ async function deleteEvidenceRow(ctx: MutationCtx, row: Doc<"taskEvidence">) {
   await ctx.db.delete(row._id);
 }
 
-/** Removes a task's active evidence when it leaves Completed. */
 export async function deleteActiveTaskEvidence(
   ctx: MutationCtx,
   taskType: EvidenceTaskType,
@@ -242,7 +210,6 @@ export async function deleteActiveTaskEvidence(
   for (const row of rows) await deleteEvidenceRow(ctx, row);
 }
 
-/** Deletes one bounded batch of a task's evidence rows and their blobs. */
 export async function deleteTaskEvidenceBatch(
   ctx: MutationCtx,
   taskType: EvidenceTaskType,

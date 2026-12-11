@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 import { ConvexError } from "convex/values";
-import type { Doc, Id, TableNames } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
   defaultRoleNames,
@@ -10,7 +10,6 @@ import {
   type Capability,
 } from "../src/lib/permissions";
 import { isPlatformAdmin } from "../src/lib/platform-admin";
-import { normalizeEmail } from "./validation";
 import { DEFAULT_QUERY_LIMIT, takeWithOverflow } from "./queryLimits";
 
 type Ctx = MutationCtx | QueryCtx;
@@ -34,22 +33,10 @@ export type CompanyAuthContext = {
   capabilities: Set<Capability>;
 };
 
-export function isPlatformAdminSubject(subject?: string | null) {
-  return isPlatformAdmin(subject);
-}
-
 export function assertPlatformAdmin(identity: UserIdentity | null | undefined) {
-  if (!identity || !isPlatformAdminSubject(identity.subject)) {
+  if (!identity || !isPlatformAdmin(identity.subject)) {
     throw new ConvexError("You do not have access to this.");
   }
-}
-
-// Deprecated email check - preserved only for safe closed fallback
-export function isPlatformAdminEmail() {
-  return false;
-}
-export function assertPlatformAdminEmail() {
-  throw new ConvexError("You do not have access to this.");
 }
 
 export async function currentUser(ctx: Ctx) {
@@ -94,11 +81,6 @@ export async function roleNameCapabilities(
   return await promise;
 }
 
-/**
- * Inserts the default Admin/Manager/Employee role documents for a company
- * that does not have any roles yet. Idempotent and never resurrects roles an
- * admin deliberately removed.
- */
 export async function ensureDefaultRoles(ctx: MutationCtx, companyId: Id<"companies">) {
   const existing = await ctx.db
     .query("roles")
@@ -115,35 +97,6 @@ export async function ensureDefaultRoles(ctx: MutationCtx, companyId: Id<"compan
       updatedAt: now,
     });
   }
-}
-
-export function cleanNamePart(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-export function nameFields(firstName: string, secondName: string) {
-  const cleanSecondName = secondName.trim();
-  return cleanSecondName ? { firstName, secondName: cleanSecondName } : { firstName };
-}
-
-export function namesFromIdentity(identity: UserIdentity, email: string) {
-  return nameFields(
-    cleanNamePart(identity.givenName) || cleanNamePart(identity.name) || email,
-    cleanNamePart(identity.familyName)
-  );
-}
-
-export function namesForExistingUser(
-  existing: { firstName?: unknown; secondName?: unknown },
-  identity: UserIdentity,
-  email: string
-) {
-  const names = namesFromIdentity(identity, email);
-  const firstName =
-    typeof existing.firstName === "string" ? cleanNamePart(existing.firstName) || email : names.firstName;
-  const secondName =
-    typeof existing.secondName === "string" ? cleanNamePart(existing.secondName) : names.secondName ?? "";
-  return nameFields(firstName, secondName);
 }
 
 export function memberFirstName(
@@ -168,19 +121,11 @@ export async function membershipCapabilities(ctx: Ctx, m: Doc<"companyMembership
 }
 
 export type RoleManagerChange = {
-  /** Memberships whose role name is about to change. */
   roleChanges?: ReadonlyMap<Id<"companyMemberships">, string>;
-  /** Memberships whose active flag is about to change. */
   activeChanges?: ReadonlyMap<Id<"companyMemberships">, boolean>;
-  /** Capability overrides for role names being edited (role name -> next capabilities). */
   capabilityChanges?: ReadonlyMap<string, readonly string[]>;
 };
 
-/**
- * Guarantees at least one active member retains the role-management
- * capability after the supplied pending changes. Must run inside the same
- * transaction as the mutation it guards.
- */
 export async function assertRoleManagerRemains(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -202,45 +147,6 @@ export async function assertRoleManagerRemains(
   throw new ConvexError("At least one active member must be able to manage roles.");
 }
 
-export async function currentOrCreateUser(ctx: MutationCtx) {
-  const identity = await ctx.auth.getUserIdentity();
-  if (!identity) throw new ConvexError("Please sign in.");
-  const email = identity.email ? normalizeEmail(identity.email) : null;
-  if (!email) throw new ConvexError("Authenticated email is required.");
-  const imageUrl = identity.pictureUrl;
-  const now = Date.now();
-  const existing = await ctx.db
-    .query("appUsers")
-    .withIndex("by_subject", (q) => q.eq("clerkSubject", identity.tokenIdentifier))
-    .unique();
-  if (existing) {
-    const names = namesForExistingUser(existing, identity, email);
-    await ctx.db.replace(existing._id, {
-      clerkSubject: existing.clerkSubject,
-      email,
-      ...names,
-      imageUrl,
-      createdAt: existing.createdAt,
-      updatedAt: now,
-    });
-    const user = await ctx.db.get(existing._id);
-    if (!user) throw new ConvexError("Could not update your profile.");
-    return { identity, user };
-  }
-  const names = namesFromIdentity(identity, email);
-  const userId = await ctx.db.insert("appUsers", {
-    clerkSubject: identity.tokenIdentifier,
-    email,
-    ...names,
-    imageUrl,
-    createdAt: now,
-    updatedAt: now,
-  });
-  const user = await ctx.db.get(userId);
-  if (!user) throw new ConvexError("Could not create your profile.");
-  return { identity, user };
-}
-
 export async function requireCompanyAccess(
   ctx: Ctx,
   companyId: Id<"companies">
@@ -257,40 +163,14 @@ export async function requireCompanyAccess(
   return { identity, user, company, membership, capabilities: caps };
 }
 
-export async function requireMembership(ctx: Ctx, companyId: Id<"companies">) {
-  const auth = await requireCompanyAccess(ctx, companyId);
-  return {
-    user: auth.user,
-    membership: auth.membership,
-    company: auth.company,
-    capabilities: auth.capabilities,
-    identity: auth.identity,
-  };
-}
-
 export async function requireCapability(ctx: Ctx, companyId: Id<"companies">, capability: Capability) {
   const auth = await requireCompanyAccess(ctx, companyId);
   if (!auth.capabilities.has(capability)) throw new ConvexError("You do not have access to do that.");
   return auth;
 }
 
-/** Same check as requireCapability against capabilities the caller already resolved. */
 export function assertCapability(caps: Set<Capability>, capability: Capability) {
   if (!caps.has(capability)) throw new ConvexError("You do not have access to do that.");
-}
-
-export async function assertCompanyDocument<Table extends TableNames>(
-  ctx: Ctx,
-  companyId: Id<"companies">,
-  table: Table,
-  id: Id<Table>,
-  notFoundMessage = "Resource not found."
-): Promise<Doc<Table>> {
-  const doc = await ctx.db.get(id);
-  if (!doc || (doc as any).companyId !== companyId) {
-    throw new ConvexError(notFoundMessage);
-  }
-  return doc;
 }
 
 async function addActiveMembership(
@@ -376,11 +256,6 @@ export async function getManagedMembershipIds(
   return ids;
 }
 
-/**
- * Scans a manager's scope without the default 500-row authorization cache.
- * The scan stops after one extra scope or membership row, so callers can
- * disclose that a bounded result may omit additional people.
- */
 export async function scanManagedMembershipIds(
   ctx: QueryCtx,
   companyId: Id<"companies">,
@@ -553,8 +428,6 @@ export async function isManagedMembership(
     return true;
   }
 
-  // This is the authoritative fallback for an individual target, so it must
-  // inspect every assignment rather than reuse the bounded scope cache.
   for await (const assignment of ctx.db
     .query("userBranchAssignments")
     .withIndex("by_membershipId_and_branchId", (q) => q.eq("membershipId", membershipId))) {
@@ -588,7 +461,6 @@ export async function isManagedMembership(
   return false;
 }
 
-/** Whether this member is an active part of the company who can confirm task completion. */
 export async function canConfirmTasks(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -600,10 +472,6 @@ export async function canConfirmTasks(
   return (await roleNameCapabilities(ctx, companyId, membership.role, roleCache)).has("tasks:confirm");
 }
 
-/**
- * The members a person reports to: managers whose scope covers them directly
- * or through one of their branches or departments. Never includes the person.
- */
 export async function managerMembershipIdsOf(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -676,7 +544,6 @@ export async function assertCanAssign(
   throw new ConvexError("You can only assign tasks inside your allowed scope.");
 }
 
-/** Update authority that does not depend on the assignee/creator self scope. */
 async function hasNonSelfTaskUpdate(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -709,12 +576,6 @@ export async function assertCanUpdateTask(
   throw new ConvexError("You cannot update this task.");
 }
 
-/**
- * Changing who confirms a task is structural, not ordinary editing: it must
- * not rely on self-scoped update authority, or an assignee could appoint
- * themselves (or clear their own approver) and self-approve their work.
- * Managed scope always includes the caller, so an assignee needs update:any.
- */
 export async function canChangeTaskConfirmer(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -802,19 +663,11 @@ export async function membershipDepartmentIds(
 }
 
 export type SopListRowAuth = {
-  /** The viewer's own branch assignments, memoized once per list operation. */
   selfBranchIds?: () => Promise<Set<Id<"branches">>>;
-  /** The viewer's own department assignments, memoized once per list operation. */
   selfDepartmentIds?: () => Promise<Set<Id<"departments">>>;
-  /** Department lookup memoized per id — one get per distinct department. */
   departmentById?: (departmentId: Id<"departments">) => Promise<Doc<"departments"> | null>;
 };
 
-/**
- * Per-list memoized lookups shared by every SOP row check. Without them,
- * visibility and filter checks re-read the viewer's own assignments once per
- * SOP row on the page.
- */
 export function sopListScopeAuth(ctx: Ctx, companyId: Id<"companies">, membershipId?: Id<"companyMemberships">): SopListRowAuth {
   let selfBranchIds: Promise<Set<Id<"branches">>> | undefined;
   let selfDepartmentIds: Promise<Set<Id<"departments">>> | undefined;

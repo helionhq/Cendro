@@ -20,11 +20,6 @@ export type CompanySyncResult = {
   } | null;
 };
 
-/**
- * One tracker fetch per company. A failure is recorded as a short, secret-safe
- * message and returned; callers decide whether that blocks them. Trip logging
- * deliberately ignores the failure and falls back to the last synced reading.
- */
 export async function fetchAndApplyCompanyVehicles(
   ctx: ActionCtx,
   companyId: Id<"companies">,
@@ -65,8 +60,6 @@ export async function fetchAndApplyCompanyVehicles(
     };
   }
 
-  // A database failure here is not a tracker failure; let the caller handle it
-  // rather than recording a misleading sync error.
   const now = Date.now();
   const applied: {
     inserted: number;
@@ -84,7 +77,6 @@ export async function fetchAndApplyCompanyVehicles(
     vehicles: parsed.vehicles,
   });
   if (applied.stale) {
-    // The key was replaced or disconnected while this request was in flight.
     return {
       connected: true,
       ok: false,
@@ -96,7 +88,6 @@ export async function fetchAndApplyCompanyVehicles(
     };
   }
   if (applied.emptyResponse) {
-    // The mutation wrote nothing: no missing markers and no lastSyncAt change.
     await ctx.runMutation(internal.fleetInternal.recordSyncFailure, {
       companyId,
       connectionId: source.connection.id,
@@ -114,9 +105,6 @@ export async function fetchAndApplyCompanyVehicles(
       counts: null,
     };
   }
-  // Apply the new snapshot to open trips (arrival, auto-return, off-route).
-  // Detection is retried by the ingestion cron, so a failure here must not
-  // make a successful tracker sync look failed.
   try {
     await ctx.runMutation(internal.fleetMonitoring.reconcileLivePositions, {
       companyId,
@@ -155,7 +143,6 @@ export const syncAllTrackers = internalAction({
     let failed = 0;
     let stale = 0;
     for (const connection of page.connections) {
-      // One company's failure (tracker or database) must not block the rest.
       try {
         const result = await fetchAndApplyCompanyVehicles(ctx, connection.companyId);
         if (result.stale) stale += 1;

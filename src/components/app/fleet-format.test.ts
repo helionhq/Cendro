@@ -97,10 +97,8 @@ test("short Google Maps links are detected so the dialog can explain them", () =
 });
 
 test("fuel/service date fields use the company time zone", () => {
-  // 20:00 UTC is already the next calendar day in Lahore (UTC+5).
   const eveningUtc = Date.UTC(2026, 10, 4, 20, 0, 0);
   expect(dateFieldFromTimestamp(eveningUtc, "Asia/Karachi")).toBe("2026-11-05");
-  // Today keeps the real instant.
   expect(
     timestampForDateField("2026-11-05", eveningUtc, "Asia/Karachi"),
   ).toBe(eveningUtc);
@@ -111,7 +109,6 @@ test("fuel/service date fields use the company time zone", () => {
     "Asia/Karachi",
   );
   expect(dateFieldFromTimestamp(noonPkt, "Asia/Karachi")).toBe("2026-11-04");
-  // Lahore is UTC+5 year-round, so company-local noon is 07:00 UTC.
   expect(new Date(noonPkt).getUTCHours()).toBe(7);
 });
 

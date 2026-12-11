@@ -6,6 +6,7 @@ const isProtected = createRouteMatcher([
   "/one-time-tasks(.*)",
   "/sops(.*)",
   "/company(.*)",
+  "/fleet(.*)",
   "/admin(.*)",
   "/api/ai(.*)",
 ]);

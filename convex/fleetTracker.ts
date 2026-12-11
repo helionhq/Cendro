@@ -1,41 +1,11 @@
 import { v } from "convex/values";
 
-/**
- * Minimal TrackWorld / portalxs SOAP client.
- *
- * The endpoint answers with a JSON object followed directly by an empty SOAP
- * envelope. Parsing therefore takes everything before the first `<?xml` and
- * runs JSON.parse on it.
- *
- * Odometer unit: the tracker reports METERS. Verified against live data on
- * 2026-11-04: vehicle APL-079 advanced 64,663 odometer units over ~47.5 hours
- * while GetTrips for the same window summed 63.6 km — roughly 1,000 units per
- * km. Divide by 1000 for kilometres.
- *
- * Times (verified live 2026-11-09):
- * - `/Date(ms)/` is a true UTC epoch. 1794108262000 = 03:24Z = 08:24 PKT,
- *   matching the RDTS local string "2026-11-08 08:23:01".
- * - `fdt`/`tdt` are declared as xsd:dateTime: the legacy
- *   "11/8/2026 8:00:00 AM" string is rejected with a SOAP fault, so an ISO
- *   `YYYY-MM-DDTHH:mm:ss` value is required.
- * - They are read as literal wall-clock values in the tracker server's
- *   Pakistan time (UTC+5, no DST). Passing `2026-11-08T03:00:00Z` queries
- *   03:00 PKT, not 08:00 PKT, so the offset suffix is ignored. Always send a
- *   PKT wall-clock string with no zone designator (see formatTrackerWindow).
- * - An empty window answers responseCode 402 with "No Trips found..." or
- *   "No History found..." and a null array. 402 is therefore NOT an auth
- *   failure for these reads; only other 402 messages are treated as rejected.
- * - An unknown registration or an invalid key answers 401 "Not Authenticated.
- *   Invalid secret key or vehicle not authorized..." for GetTrips. Ingestion
- *   records that vehicle as a failed fetch rather than an empty window.
- */
 export const TRACKER_ENDPOINT = "https://tw.portalxs.com/twpxapis/TrackingServices.asmx";
 const TRACKER_NAMESPACE = "http://tempuri.org/";
 const GET_VDATA_ACTION = "TWPXCC_GetVData";
 const GET_TRIPS_ACTION = "TWPXCC_GetTrips";
 const GET_VEHICLE_HISTORY_ACTION = "TWPXCC_GetVehicleHistory";
 const TRACKER_TIMEOUT_MS = 15_000;
-/** The tracker service's own clock; company time zones are irrelevant here. */
 const TRACKER_TIME_ZONE = "Asia/Karachi";
 
 export const trackerVehicleValidator = v.object({
@@ -123,7 +93,6 @@ export type TrackerHistoryPoint = {
 export const EMPTY_TRACKER_RESPONSE_MESSAGE =
   "The tracker returned no vehicles. Check the tracker key or try again.";
 
-/** Carries a user-safe message only; the key and raw response never leave here. */
 export class TrackerError extends Error {
   readonly safeMessage: string;
 
@@ -161,10 +130,6 @@ function buildTrackerRequest(action: string, fields: Record<string, string>) {
   );
 }
 
-export function buildGetVDataRequest(secretKey: string) {
-  return buildTrackerRequest(GET_VDATA_ACTION, { secret_key: secretKey });
-}
-
 function numberField(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string" && value.trim()) {
@@ -178,7 +143,6 @@ function stringField(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-/** Tracker dates look like `\/Date(1793785727000)\/` after JSON decoding. */
 export function parseTrackerDate(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value !== "string") return undefined;
@@ -186,7 +150,6 @@ export function parseTrackerDate(value: unknown): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-/** Landmarks arrive prefixed with an internal marker such as "0 " or "1 ". */
 export function cleanTrackerLandmark(value: unknown): string | undefined {
   const text = stringField(value);
   return text ? text.replace(/^\s*\d+\s+/, "").trim() || undefined : undefined;
@@ -244,8 +207,6 @@ type ParsedTrackerBody = {
 };
 
 function parseTrackerBody(body: string): ParsedTrackerBody {
-  // The JSON prefix ends at the empty SOAP envelope. If no envelope is present
-  // the whole body is JSON, which keeps the parser tolerant of that shape.
   const xmlIndex = body.indexOf("<?xml");
   const jsonText = (xmlIndex >= 0 ? body.slice(0, xmlIndex) : body).trim();
 
@@ -271,9 +232,6 @@ function assertTrackerSuccess(
 ): "ok" | "empty" {
   const { responseCode, responseMsg } = parsed;
   if (responseCode === 200) return "ok";
-  // A 402 is overloaded: GetTrips/GetVehicleHistory also use it for "no data
-  // in this window". Only those operations pass a pattern; for GetVData a 402
-  // is always the (existing) rejected-key answer.
   if (responseCode === 402 && emptyResponsePattern?.test(responseMsg)) return "empty";
   if (responseCode === 401 || responseCode === 402 || responseCode === 403) {
     throw new TrackerError("The tracker rejected this key. Check it and try again.");
@@ -305,7 +263,6 @@ export function parseGetVDataBody(body: string): ParsedGetVData {
 
 const AVERAGE_SPEED_PATTERN = /^\s*(-?\d+(?:\.\d+)?)/;
 
-/** Parse the "21.0 km/hr" average-speed string; null in the source means none. */
 function averageSpeedField(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   const match = AVERAGE_SPEED_PATTERN.exec(value);
@@ -440,11 +397,6 @@ const trackerWindowFormatter = new Intl.DateTimeFormat("en-US", {
   hourCycle: "h23",
 });
 
-/**
- * Format an instant as `YYYY-MM-DDTHH:mm:ss` Pakistan wall time. This exact
- * shape is what the SOAP `fdt`/`tdt` xsd:dateTime parameters expect; offsets
- * and `Z` are read literally by the server (see the file header).
- */
 export function formatTrackerWindow(at: number) {
   const parts: Record<string, string> = {};
   for (const part of trackerWindowFormatter.formatToParts(new Date(at))) {
@@ -481,7 +433,6 @@ async function postTrackerRequest(
     }
 
     try {
-      // Keep the abort timer alive through the body read, not just headers.
       return await response.text();
     } catch {
       throw new TrackerError("The tracker returned an unexpected response.");
@@ -507,8 +458,6 @@ export async function fetchTrackerTrips(
     tdt: formatTrackerWindow(to),
   });
   const parsed = parseGetTripsBody(body);
-  // The service filters by regNo, but never trust a cross-vehicle row in a
-  // tenant-scoped ingestion path.
   return {
     ...parsed,
     trips: parsed.trips.filter((trip) => trip.registrationNumber === registrationNumber),
@@ -528,8 +477,6 @@ export async function fetchTrackerVehicleHistory(
       tdt: formatTrackerWindow(to),
     }),
   );
-  // The service filters by regNo; keep a cross-vehicle row from corrupting
-  // arrival or off-route detection if that ever changes.
   return {
     ...parsed,
     points: parsed.points.filter(
@@ -544,7 +491,6 @@ export function trackerKeyHint(secretKey: string) {
   return secretKey.slice(-4);
 }
 
-/** Safe to store on the connection or show in the UI; never contains the key. */
 export function trackerSafeMessage(error: unknown) {
   return error instanceof TrackerError
     ? error.safeMessage

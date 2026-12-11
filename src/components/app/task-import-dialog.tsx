@@ -20,7 +20,6 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TaskImportDraft, TaskImportKind } from "@/lib/task-import/schema";
 
-// The workbook stack (xlsx readers/writers) is heavy — load it on demand.
 const loadWorkbook = () => import("@/lib/task-import/workbook");
 
 type PageKind = "jd" | "one";
@@ -55,7 +54,6 @@ export function TaskImportExportMenu({
 }: {
   kind: PageKind;
   onNotification?: (notification: { type: "success" | "error"; message: string }) => void;
-  // With rows checked, export only those instead of every task.
   selectedCount?: number;
   onExportSelected?: () => void;
 }) {
@@ -76,8 +74,6 @@ export function TaskImportExportMenu({
 
   const isBusy = importBusy || exportBusy;
 
-  // A one-time export does not need live page subscriptions: walk the export
-  // cursor directly and let each page drop after it is consumed.
   async function handleExport() {
     if (!activeCompanyId || !active || exportBusy) return;
     setExportBusy(true);
@@ -131,8 +127,6 @@ export function TaskImportExportMenu({
       });
 
       const nextRows = preview.rows as ReviewRow[];
-      // All-or-nothing: any row that fails validation blocks the import and the
-      // file must be fixed and uploaded again.
       if (nextRows.some(rowBlocksImport)) {
         setRows(nextRows);
         setIssuesOpen(true);
@@ -149,8 +143,6 @@ export function TaskImportExportMenu({
     }
   }
 
-  // One mutation per import, bound to the staged preview: the commit either
-  // writes every validated row or nothing.
   async function executeImport(rowsToImport: ReviewRow[], importKey: string, previewId: Id<"taskImportPreviews">) {
     if (!activeCompanyId) return;
     setImportBusy(true);

@@ -1,24 +1,17 @@
-import { paginationOptsValidator } from "convex/server";
+import type { Auth } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { action, query } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
-import { assertPlatformAdmin, ensureDefaultRoles, isPlatformAdminSubject } from "./permissions";
+import { assertPlatformAdmin, ensureDefaultRoles } from "./permissions";
+import { isPlatformAdmin } from "../src/lib/platform-admin";
 import { nonEmpty, normalizeEmail } from "./validation";
 
-async function requirePlatformAdmin(ctx: { auth: { getUserIdentity: () => Promise<any> } }) {
+async function requirePlatformAdmin(ctx: { auth: Auth }) {
   const identity = await ctx.auth.getUserIdentity();
   assertPlatformAdmin(identity);
   return identity!;
 }
-
-export const access = query({
-  args: {},
-  handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    return { isAdmin: Boolean(identity && isPlatformAdminSubject(identity.subject)), email: identity?.email ?? null };
-  },
-});
 
 const MAX_ADMIN_COMPANIES = 500;
 
@@ -26,7 +19,7 @@ export const adminDashboard = query({
   args: { companyLimit: v.number() },
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
-    const access = { isAdmin: Boolean(identity && isPlatformAdminSubject(identity?.subject)), email: identity?.email ?? null };
+    const access = { isAdmin: isPlatformAdmin(identity?.subject), email: identity?.email ?? null };
     if (!access.isAdmin) return { access, companies: [], hasMore: false };
 
     const limit = Math.min(Math.max(Math.floor(args.companyLimit), 1), MAX_ADMIN_COMPANIES);
@@ -38,21 +31,6 @@ export const adminDashboard = query({
       })),
     );
     return { access, companies, hasMore: page.length > limit && limit < MAX_ADMIN_COMPANIES };
-  },
-});
-
-export const listCompanies = query({
-  args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, args) => {
-    await requirePlatformAdmin(ctx);
-    const page = await ctx.db.query("companies").order("desc").paginate(args.paginationOpts);
-    const rows = await Promise.all(
-      page.page.map(async (company) => ({
-        company,
-        memberCount: (await ctx.db.query("companyMemberships").withIndex("by_company", (q) => q.eq("companyId", company._id)).take(500)).length,
-      })),
-    );
-    return { ...page, page: rows };
   },
 });
 

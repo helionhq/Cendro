@@ -10,9 +10,7 @@ export type ListPreference<TSort extends ListSortLike> = {
 };
 
 export type ListPreferenceControllerOptions = {
-  /** Shown when another session changed the preference while a local move was in flight. */
   conflict: string;
-  /** Fallback shown when a save fails without its own message. */
   saveFailed: string;
 };
 
@@ -44,13 +42,10 @@ function samePreference<TSort extends ListSortLike>(
       : sameListOrder(left.customOrder, right.customOrder));
 }
 
-// The controller owns every custom-order save, so it is the one place that knows a manual move
-// always means custom mode, whatever union of sorts the caller subscribes to.
 function customSort<TSort extends ListSortLike>() {
   return { mode: "custom" } as TSort;
 }
 
-/** One in-flight save and one latest desired order. Conflicts discard dependent work. */
 export class ListPreferenceController<TSort extends ListSortLike> {
   private server: ListPreference<TSort> | undefined;
   private flight: Flight<TSort> | null = null;
@@ -138,7 +133,6 @@ export class ListPreferenceController<TSort extends ListSortLike> {
       }
     } catch (error) {
       if (this.flight !== flight) return;
-      // An acknowledgement can be lost after the subscription already confirmed it.
       if (this.server.revision === flight.expectedRevision + 1 && samePreference(this.server, flight.target)) {
         this.flight = null;
         if (this.queued) void this.flush();

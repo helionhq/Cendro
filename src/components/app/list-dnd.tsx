@@ -42,15 +42,9 @@ type Options = {
   onDrop: (sourceId: string, insertion: ListInsertion) => void;
 };
 
-// Only the keyboard sorting plugin is needed; React owns both the table and rail.
 const plugins = [SortableKeyboardPlugin];
 const SETTLED_STYLE: CSSProperties = { transition: "none" };
 
-// Rows carry a preview transform while dragging, and getBoundingClientRect() reports that transformed
-// box — including for the frames where the transform is being animated away. The rail places each row
-// control with `top`, so measure the layout box instead: offsetTop/offsetHeight are defined on the
-// layout box and ignore transforms, transitions, and scrolling. The walk stops at the wrapper, which is
-// both the rail's containing block and the coordinate space the pointer insertion math already uses.
 function layoutOffsetTop(element: HTMLElement, boundary: HTMLElement) {
   let top = 0;
   for (let node: HTMLElement | null = element; node && node !== boundary; node = node.offsetParent as HTMLElement | null) {
@@ -76,18 +70,12 @@ function measureListLayout(wrapper: HTMLDivElement | null, body: HTMLTableSectio
   };
 }
 
-// The source keeps its layout slot while its overlay follows the pointer, so its own shift is
-// never applied. Storing it would translate the real source row by the whole move distance in
-// any commit that lands after the session ends but before the offsets are cleared — the same
-// commit that already shows the reordered list.
 function previewRowOffsets(current: Session, nextIds: readonly string[]) {
   const offsets = listPreviewOffsets(current.layout.rows, nextIds);
   offsets.delete(current.sourceId);
   return offsets;
 }
 
-// Pointer moves fire far more often than the insertion point changes; returning
-// the same Map lets React skip the re-render entirely.
 function sameOffsets(a: Map<string, number>, b: Map<string, number>) {
   if (a.size !== b.size) return false;
   for (const [id, shift] of a) if (b.get(id) !== shift) return false;
@@ -315,13 +303,6 @@ export function useListDrag(options: Options) {
     }
     session.current = null;
     const changed = Boolean(insertion && !sameListOrder(ids, insertListItem(ids, current.sourceId, insertion)));
-    // The order write publishes through the preference store, which re-renders synchronously.
-    // Without flushing first, that commit lands ahead of the state updates above and rows
-    // paint with stale preview transforms on their new slots for a few frames. Flushing
-    // makes the transform clear and the reorder a single paint. A released-but-unchanged
-    // drop still counts as dropped for dnd-kit: the clone glides back to the unchanged
-    // slot, so it needs the same hidden-until-reveal window as a reorder. Only a canceled
-    // operation skips the glide entirely.
     flushSync(() => {
       setSettled(event.canceled ? "cancel" : valid && changed ? "drop" : "glide");
       setActive(false);
@@ -331,30 +312,17 @@ export function useListDrag(options: Options) {
   }, [wrapperRef]);
 
   const rowStyle = useCallback((id: string): CSSProperties | undefined => {
-    // On a committed drop the transform clear and the reorder land in one commit; with the
-    // CSS transition still armed each shifted row would animate shift→0 from its new slot.
-    // Preview offsets already place rows at their final tops, so removing transforms
-    // instantly is seamless. Canceled sessions keep the transition: shifted rows slide
-    // back to their unchanged slots.
     if (!active) return settled === "drop" ? SETTLED_STYLE : undefined;
-    // "glide" deliberately keeps the transition: shifted rows slide back to unchanged slots.
     const shift = offsets.get(id);
     return shift ? { transform: `translateY(${shift}px)` } : undefined;
   }, [active, settled, offsets]);
 
-  // The source stays hidden while its clone glides to the committed slot; the animation reveals
-  // it in the same task dnd-kit tears the clone down, so the handoff never shows a gap or a
-  // sliver of doubled content. Canceled sessions reveal immediately — there is no glide.
   const revealed = settled === "cancel" || settled === "revealed";
-  // Same gate for the rail row: while the clone glides, hide the source's rail strip too —
-  // its committed position would otherwise pop the grip/checkbox into the slot early.
   const settling = settled === "drop" || settled === "glide" ? sourceId : null;
 
   const dropAnimation = useCallback<DropAnimationFunction>(({ source, feedbackElement, translate }) => {
     const reveal = () => {
       feedbackElement.removeAttribute(DROPPING_ATTRIBUTE);
-      // Resolving lets dnd-kit's cleanup hide the clone synchronously, so the row must
-      // already paint inside this same task or the slot re-opens for a few frames.
       flushSync(() => setSettled("revealed"));
     };
     const row = document.querySelector<HTMLTableRowElement>(`tr[data-list-item-id="${CSS.escape(String(source.id))}"]`);
@@ -380,8 +348,6 @@ export function useListDrag(options: Options) {
     ).finished.then(reveal, reveal);
   }, []);
 
-  // Stable identity between drags so memoized rows only re-render when the
-  // preview actually shifts.
   return useMemo(
     () => ({ active, layout, overlay, revealed, settling, rowStyle, dropAnimation, register, attach, onBeforeDragStart, onDragMove, onDragOver, onDragEnd }),
     [active, layout, overlay, revealed, settling, rowStyle, dropAnimation, register, attach, onBeforeDragStart, onDragMove, onDragOver, onDragEnd],
@@ -395,7 +361,6 @@ export function ListSortableRow({
 }: {
   id: string; index: number; scope: string; disabled: boolean; drag: ListDrag;
 } & React.ComponentProps<"tr">) {
-  // The list scope is the drag item type, so a row can only ever be dropped inside its own list.
   const { ref, handleRef, targetRef, isDragSource } = useSortable({
     id, index, group: scope, type: scope, accept: scope, disabled,
     plugins, transition: { duration: 0 },
@@ -405,10 +370,6 @@ export function ListSortableRow({
     register(id, { handleRef, targetRef });
     return () => register(id, null);
   }, [id, register, handleRef, targetRef]);
-  // dnd-kit keeps the source marked while its overlay settles, so the row would stay hidden
-  // for several paints after the drop commit. The committed order already puts it at the
-  // clone's target slot — reveal it exactly when the clone tears down, not before, or a
-  // sliver of the row would peek out from behind the still-gliding clone.
   return <tr {...props} ref={ref} data-list-item-id={id} data-dragging={isDragSource ? "true" : undefined} style={{ visibility: isDragSource && drag.revealed ? "visible" : undefined, ...drag.rowStyle(id) }}>{children}</tr>;
 }
 
@@ -442,13 +403,8 @@ export function ListDragRailRow({
 
 const DROP_ANIMATION_DURATION = 150;
 const DROP_ANIMATION_EASING = "ease";
-// While dragging, dnd-kit pins the overlay's translate through an `!important` CSS variable;
-// the dropping attribute releases that rule so the animation below owns the property.
 const DROPPING_ATTRIBUTE = "data-dnd-dropping";
 
-// This list keeps no dnd-kit placeholder, so the default animation falls back to the source row as
-// its target. Settle the clone on that row's committed position explicitly instead, measured after
-// React has reordered the list, and release the !important translate rule the overlay is pinned by.
 export function ListDragOverlay({ table, dropAnimation }: { table: HTMLTableElement | null; dropAnimation: DropAnimationFunction }) {
   const ref = useCallback((node: HTMLDivElement | null) => {
     if (node && table) node.replaceChildren(table);

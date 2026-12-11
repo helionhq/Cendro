@@ -17,7 +17,7 @@ describe("task evidence", () => {
       assigneeMembershipIds: [f.employee1M],
       evidenceRequired: true,
     });
-    await expect(employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdId }))
+    await expect(employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdId }))
       .rejects.toThrow("Evidence is required to complete this task.");
 
     await employee.mutation(api.tasks.updateJdStatus, {
@@ -51,9 +51,9 @@ describe("task evidence", () => {
       assigneeMembershipIds: [f.adminM],
       evidenceRequired: true,
     });
-    await expect(admin.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeId }))
+    await expect(admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeId }))
       .rejects.toThrow("Evidence is required to complete this task.");
-    await admin.mutation(api.tasks.completeOneTime, {
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: oneTimeId,
       evidence: { text: "Receipt filed." },
@@ -79,7 +79,6 @@ describe("task evidence", () => {
       paginationOpts: { numItems: 10, cursor: null },
     })).page;
 
-    // Both members opened the completion dialog; the employee submitted first.
     const oneTimeId = await admin.mutation(api.tasks.createOneTime, {
       companyId: f.companyA,
       title: "Two reviewers",
@@ -88,27 +87,24 @@ describe("task evidence", () => {
       assigneeMembershipIds: [f.employee1M, f.adminM],
       evidenceRequired: true,
     });
-    await employee.mutation(api.tasks.completeOneTime, {
+    await employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: oneTimeId,
       evidence: { text: "Employee proof." },
     });
-    // The admin's later dialog is told its evidence was not saved.
-    await expect(admin.mutation(api.tasks.completeOneTime, {
+    await expect(admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: oneTimeId,
       evidence: { text: "Admin proof." },
     })).rejects.toThrow("This task was already completed with different evidence.");
-    // Replaying the submission that was recorded stays idempotent.
-    await expect(employee.mutation(api.tasks.completeOneTime, {
+    await expect(employee.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: oneTimeId,
       evidence: { text: "Employee proof." },
     })).resolves.toBeNull();
-    // A retry must not move the completion stamp or reassign it.
     const completedAt = Date.now() - 60_000;
     await f.t.run(async (ctx) => ctx.db.patch(oneTimeId, { completedAt }));
-    await admin.mutation(api.tasks.completeOneTime, {
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: oneTimeId,
       evidence: { text: "Employee proof." },
@@ -128,28 +124,26 @@ describe("task evidence", () => {
       assigneeMembershipIds: [f.employee1M, f.adminM],
       evidenceRequired: true,
     });
-    await employee.mutation(api.tasks.completeJd, {
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: jdId,
       evidence: { text: "Employee proof." },
     });
-    await expect(admin.mutation(api.tasks.completeJd, {
+    await expect(admin.mutation(api.tasks.updateJdStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: jdId,
       evidence: { text: "Admin proof." },
     })).rejects.toThrow("This task was already completed with different evidence.");
-    // A matching retry must not bump the task row when it already matches.
     const jdUpdatedAt = Date.now() - 60_000;
     await f.t.run(async (ctx) => ctx.db.patch(jdId, { updatedAt: jdUpdatedAt }));
-    await expect(employee.mutation(api.tasks.completeJd, {
+    await expect(employee.mutation(api.tasks.updateJdStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: jdId,
       evidence: { text: "Employee proof." },
     })).resolves.toBeNull();
     expect(await f.t.run(async (ctx) => ctx.db.get(jdId))).toMatchObject({ status: "completed", updatedAt: jdUpdatedAt });
-    // A drifted status is still repaired by the same retry.
     await f.t.run(async (ctx) => ctx.db.patch(jdId, { status: "due" }));
-    await employee.mutation(api.tasks.completeJd, {
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", 
       companyId: f.companyA,
       taskId: jdId,
       evidence: { text: "Employee proof." },
@@ -179,20 +173,18 @@ describe("task evidence", () => {
     };
     const first = await upload("first.txt", "first");
     const second = await upload("second.txt", "second");
-    await admin.mutation(api.tasks.completeOneTime, {
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId,
       evidence: { files: [first, second] },
     });
 
-    // The recorded set still replays idempotently.
-    await expect(admin.mutation(api.tasks.completeOneTime, {
+    await expect(admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId,
       evidence: { files: [first, second] },
     })).resolves.toBeNull();
-    // Repeating one stored id while omitting the other is not the recorded set.
-    await expect(admin.mutation(api.tasks.completeOneTime, {
+    await expect(admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId,
       evidence: { files: [first, first] },
@@ -224,7 +216,7 @@ describe("task evidence", () => {
       storageId,
     });
 
-    await admin.mutation(api.tasks.completeOneTime, {
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId,
       evidence: { files: [{ storageId, fileName: "proof.txt", claimId }] },
@@ -239,7 +231,6 @@ describe("task evidence", () => {
     expect(evidence.page[0].files).toHaveLength(1);
     expect(evidence.page[0].files[0]).toMatchObject({ fileName: "proof.txt", size: 8, contentType: expect.any(String) });
     expect(evidence.page[0].files[0]).not.toHaveProperty("storageId");
-    // The claim is consumed by the completion, not by reopening.
     expect(await f.t.run(async (ctx) => ctx.db.get(claimId))).toBeNull();
 
     await admin.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId, status: "due" });
@@ -256,8 +247,6 @@ describe("task evidence", () => {
 
   test("completion requires the acting member's claim to be bound to the submitted file", async () => {
     const f = await createAuthzFixture();
-    // Evidence submission follows completion rights; the attachment capability
-    // is neither required nor sufficient.
     await f.setRoleCapabilities(f.companyA, "Employee", ["tasks:jd:view:self", "tasks:jd:update:self"]);
     const admin = f.asUser("adminA");
     const employee = f.asUser("employeeA1");
@@ -275,7 +264,6 @@ describe("task evidence", () => {
     });
     const storageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["proof"], { type: "text/plain" })));
 
-    // An unbound claim cannot name a blob.
     await expect(employee.mutation(api.tasks.updateJdStatus, {
       companyId: f.companyA,
       taskId,
@@ -283,10 +271,8 @@ describe("task evidence", () => {
       evidence: { files: [{ storageId, fileName: "proof.txt", claimId }] },
     })).rejects.toThrow("Evidence upload claim is bound to a different file.");
 
-    // The employee can bind without tasks:attachment:add.
     await employee.mutation(api.tasks.bindEvidenceUploadClaim, { companyId: f.companyA, taskType: "jd", taskId, claimId, storageId });
 
-    // A bound claim cannot vouch for some other blob.
     const otherStorageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["other"], { type: "text/plain" })));
     await expect(employee.mutation(api.tasks.updateJdStatus, {
       companyId: f.companyA,
@@ -295,8 +281,7 @@ describe("task evidence", () => {
       evidence: { files: [{ storageId: otherStorageId, fileName: "other.txt", claimId }] },
     })).rejects.toThrow("Evidence upload claim is bound to a different file.");
 
-    // Another member cannot spend someone else's claim.
-    await expect(admin.mutation(api.tasks.completeJd, {
+    await expect(admin.mutation(api.tasks.updateJdStatus, { status: "completed", 
       companyId: f.companyA,
       taskId,
       evidence: { files: [{ storageId, fileName: "proof.txt", claimId }] },
@@ -309,7 +294,6 @@ describe("task evidence", () => {
       evidence: { files: [{ storageId, fileName: "proof.txt", claimId }] },
     });
 
-    // A blob task data already owns cannot become an evidence upload.
     const attachedStorageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["attached"], { type: "text/plain" })));
     await admin.mutation(api.tasks.addAttachment, {
       companyId: f.companyA,
@@ -348,13 +332,12 @@ describe("task evidence", () => {
     const { claimId } = await admin.mutation(api.tasks.generateEvidenceUploadUrl, { companyId: f.companyA, taskType: "one_time", taskId });
     const storageId = await f.t.run(async (ctx) => ctx.storage.store(new Blob(["shared"], { type: "text/plain" })));
     await admin.mutation(api.tasks.bindEvidenceUploadClaim, { companyId: f.companyA, taskType: "one_time", taskId, claimId, storageId });
-    await admin.mutation(api.tasks.completeOneTime, {
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", 
       companyId: f.companyA,
       taskId,
       evidence: { files: [{ storageId, fileName: "shared.txt", claimId }] },
     });
 
-    // A stale bound claim naming an evidence blob must not let cleanup delete it.
     const staleClaimId = await f.t.run(async (ctx) => ctx.db.insert("taskUploadClaims", {
       companyId: f.companyA,
       membershipId: f.adminM,
@@ -365,7 +348,6 @@ describe("task evidence", () => {
     expect(await f.t.run(async (ctx) => ctx.db.get(staleClaimId))).toBeNull();
     expect(await f.t.run(async (ctx) => ctx.db.system.get("_storage", storageId))).not.toBeNull();
 
-    // Legacy duplicate evidence rows must not delete a blob the other still shows.
     await f.t.run(async (ctx) => {
       const duplicateId = await ctx.db.insert("taskEvidence", {
         companyId: f.companyA,
@@ -392,9 +374,9 @@ describe("task evidence", () => {
       recurrence: "daily",
       assigneeMembershipIds: [f.adminM],
     });
-    await admin.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdId });
+    await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdId });
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId: jdId, evidenceRequired: true });
-    await expect(admin.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId: jdId })).resolves.toBeNull();
+    await expect(admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId: jdId })).resolves.toBeNull();
 
     const oneTimeId = await admin.mutation(api.tasks.createOneTime, {
       companyId: f.companyA,
@@ -403,7 +385,7 @@ describe("task evidence", () => {
       priority: "medium",
       assigneeMembershipIds: [f.adminM],
     });
-    await admin.mutation(api.tasks.completeOneTime, { companyId: f.companyA, taskId: oneTimeId });
+    await admin.mutation(api.tasks.updateOneTimeStatus, { status: "completed", companyId: f.companyA, taskId: oneTimeId });
     await admin.mutation(api.tasks.updateOneTimeFields, { companyId: f.companyA, taskId: oneTimeId, evidenceRequired: true });
     await expect(admin.mutation(api.tasks.updateOneTimeStatus, { companyId: f.companyA, taskId: oneTimeId, status: "completed" })).resolves.toBeNull();
   });

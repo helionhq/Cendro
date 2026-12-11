@@ -146,7 +146,6 @@ vi.mock("convex/react", () => {
     },
   };
 });
-// Drive the list's drag/drop seam without depending on pointer geometry or animation.
 vi.mock("./list-dnd", () => ({
   useListDrag: (options: { onDrop: typeof state.drop }) => { state.drop = options.onDrop; return { active: false }; },
   ListDragOverlay: () => null,
@@ -175,7 +174,6 @@ vi.mock("./task-rail-scroll", () => ({
   },
 }));
 vi.mock("@/lib/use-is-coarse-pointer", () => ({ useIsCoarsePointer: () => false }));
-// Inspect the rows the selection export hands to the workbook writer.
 vi.mock("@/lib/task-import/workbook", () => ({
   exportTaskWorkbook: async (_kind: string, _companyId: string, _companyName: string, rows: { evidenceRequired?: boolean }[]) => {
     state.exported = rows;
@@ -183,7 +181,6 @@ vi.mock("@/lib/task-import/workbook", () => ({
   },
   downloadBlob: () => {},
 }));
-// Render dialog forms inline and only while open, without portal geometry.
 vi.mock("@radix-ui/react-dialog", () => ({
   Root: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null,
   Portal: ({ children }: { children: ReactNode }) => children,
@@ -286,7 +283,6 @@ test("Custom keeps queued moves when its subscription arrives before the save ac
   await act(async () => root!.render(React.createElement(TaskList, { kind: "jd" })));
   await act(async () => state.writes[0].resolve(state.view));
   expect(state.writes[1].args).toMatchObject({ orderedIds: ["C", "B", "A"], expectedRevision: 1 });
-  // Returning to the in-flight order must coalesce, not produce a redundant save.
   await act(async () => state.drop!("C", { anchorId: "B", edge: "after" }));
   await act(async () => state.drop!("C", { anchorId: "B", edge: "before" }));
   await act(async () => state.writes[1].resolve({ orderedIds: ["C", "B", "A"], revision: 2 }));
@@ -318,7 +314,6 @@ test("bulk lifecycle actions follow selection state and permissions, and submit 
   await act(async () => state.railRows.get("A")!());
   await act(async () => state.railRows.get("B")!());
   expect(button("Make inactive")).toBeDefined();
-  // Icon-only button: the label lives on the tooltip, not as button text.
   expect(button("Make inactive")?.getAttribute("data-tooltip")).toBe("Make inactive");
   expect(button("Make active")).toBeUndefined();
   await clickButton("Make inactive");
@@ -397,7 +392,7 @@ test("One-Time All and My default to non-overdue statuses and support independen
 
   const preventDefault = vi.fn();
   state.checkboxes.get("Overdue")!.onSelect!({ preventDefault });
-  expect(preventDefault).toHaveBeenCalledOnce(); // Multi-select does not dismiss the menu.
+  expect(preventDefault).toHaveBeenCalledOnce();
   await checkFilter("Overdue", true);
   expect([...state.railRows.keys()]).toEqual(["A", "B", "C", "D"]);
   await checkFilter("Pending", false);
@@ -493,7 +488,7 @@ test.each([false, true])("list and open detail share clock success, failure and 
   const dueDate = state.serverTime + 1000;
   state.dueDates = { A: dueDate };
   state.clockFails = initialFailure;
-  state.clockFailAfterFirst = !initialFailure; // A separate drawer request would fail.
+  state.clockFailAfterFirst = !initialFailure;
   state.detail = { task: { _id: "A", title: "A", createdAt: 1, priority: "low", dueDate, assigneeMembershipIds: ["member"], state: { status: "Pending", rawStatus: "due" } }, canUpdate: false };
   container = createMockElement();
   root = createRoot(container);
@@ -515,7 +510,7 @@ test.each([false, true])("list and open detail share clock success, failure and 
   expect([...state.railRows.keys()]).not.toContain("A");
   expect(descendants(detail).some((node) => node.getAttribute?.("aria-label") === "Overdue (locked)")).toBe(true);
   expect(statusControls()).toHaveLength(0);
-  expect(state.detail.task.state.rawStatus).toBe("due"); // The subscription has not changed.
+  expect(state.detail.task.state.rawStatus).toBe("due");
   expect(state.clockRequests).toBe(initialFailure ? 2 : 1);
   expect(descendants(container).some((node) => node.getAttribute?.("role") === "alert")).toBe(false);
 });
@@ -529,7 +524,7 @@ test.each([-600_000, 600_000])("deadline updates ignore device clock skew (%s ms
   expect([...state.railRows.keys()]).toEqual(["A", "B", "C"]);
   await act(async () => { await vi.advanceTimersByTimeAsync(1001); });
   expect([...state.railRows.keys()]).toEqual(["B", "C"]);
-  vi.setSystemTime(Date.now() + 3_600_000); // Changing the wall clock must not advance server time.
+  vi.setSystemTime(Date.now() + 3_600_000);
   await act(async () => root!.render(React.createElement(OneTimeTasksLayout, null, null)));
   expect([...state.railRows.keys()]).toEqual(["B", "C"]);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -578,7 +573,7 @@ test("an initially unavailable clock recovers automatically while the page remai
   state.clockFails = true;
   state.dueDates = { A: start + 500, B: start + 4000 };
   await mount("one", false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); // A second failed attempt.
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   state.clockFails = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
   expect([...state.railRows.keys()]).toEqual(["B", "C"]);
@@ -615,7 +610,7 @@ test("clock retries pause while hidden, resume on visibility, and are removed on
     visibility = "hidden";
     await act(async () => onVisible!());
     await act(async () => reject(new Error("Clock unavailable")));
-    expect(vi.getTimerCount()).toBe(0); // A request that fails after hiding must not restart retries.
+    expect(vi.getTimerCount()).toBe(0);
     state.clockWait = null;
     state.clockFails = true;
     visibility = "visible";
@@ -684,7 +679,7 @@ test("optimistic status changes use the trusted deadline projection, not the dev
     statusControl().getBoundingClientRect = () => ({ top: 0, bottom: 30, left: 0, right: 100, width: 100, height: 30 });
     await act(async () => statusControl().dispatchEvent(new Event("click", { bubbles: true })));
     await clickButton("In Progress");
-    await act(async () => root!.render(page())); // Deliver the optimistic subscription update.
+    await act(async () => root!.render(page()));
     expect([...state.railRows.keys()]).toContain("A");
     expect(statusControl()).toBeDefined();
     expect(descendants(container).some((node) => node.getAttribute?.("aria-label") === "Overdue (locked)")).toBe(false);
@@ -714,8 +709,6 @@ test.each([[400, false], [5000, false], [5000, true]] as const)("a delayed initi
   await act(async () => release());
   monotonicClock?.mockRestore();
   if (delay === 5000) {
-    // An arbitrarily old initial sample is unusable; keep controls disabled
-    // until the single automatic retry obtains fresh server time.
     expect([...state.railRows.keys()]).toContain("A");
     expect(button("Change status")?.getAttribute("disabled")).not.toBeNull();
     expect(descendants(container).some((node) => node.getAttribute?.("role") === "alert")).toBe(true);
@@ -743,7 +736,7 @@ test("visibility advances trusted deadlines immediately even while the refresh i
     root = createRoot(container);
     await act(async () => root!.render(React.createElement(OneTimeTasksLayout, null, React.createElement(TaskDetail, { kind: "one", id: "B" }))));
     expect(button("Change status")?.getAttribute("disabled")).toBeNull();
-    vi.spyOn(performance, "now").mockReturnValue(5000); // Elapsed time, but no delivered deadline timer.
+    vi.spyOn(performance, "now").mockReturnValue(5000);
     let reject!: (error: Error) => void;
     state.clockWait = new Promise<void>((_resolve, rejectRequest) => { reject = rejectRequest; });
     await act(async () => onVisible!());
@@ -816,7 +809,7 @@ test("a delayed successful clock refresh cannot rewind an already observed deadl
     await act(async () => onVisible!());
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect([...state.railRows.keys()]).toEqual(["B", "C"]);
-    await act(async () => release()); // The timestamp was captured before A's deadline.
+    await act(async () => release());
     expect([...state.railRows.keys()]).toEqual(["B", "C"]);
   } finally {
     Reflect.deleteProperty(document, "visibilityState");
@@ -847,7 +840,7 @@ test("returning to a suspended tab immediately re-evaluates deadlines", async ()
   try {
     state.dueDates = { A: Date.now() + 1000 };
     await mount("one", false);
-    vi.setSystemTime(Date.now() + 5000); // The browser has not delivered its timer yet.
+    vi.setSystemTime(Date.now() + 5000);
     await act(async () => onVisible!());
     expect([...state.railRows.keys()]).toEqual(["B", "C"]);
   } finally {
@@ -915,7 +908,6 @@ test("an evidence-required task opens the completion dialog and submits text evi
   await chooseStatus("A", "Completed");
   const dialog = dialogNode();
   expect(dialog).toBeDefined();
-  // Nothing is marked complete until the dialog is submitted.
   expect(state.statusWrites).toHaveLength(0);
   const textarea = descendants(dialog).find((node) => node.tagName === "TEXTAREA" && node.getAttribute?.("aria-label") === "Evidence");
   expect(textarea).toBeDefined();
@@ -976,8 +968,6 @@ test("exporting selected tasks carries the confirmer and resolves their email", 
   await clickButton("Export 2 selected tasks");
   await vi.waitFor(() => expect(state.exported).toHaveLength(2));
   expect(state.exported[0]).toMatchObject({ reference: "A", confirmationRequired: true, confirmerEmail: "casey@example.com" });
-  // Both cells stay blank when the email cannot be resolved client-side, so a
-  // re-import leaves the existing confirmer unchanged.
   expect(state.exported[1]).toMatchObject({ reference: "B", confirmationRequired: null, confirmerEmail: null });
 });
 
@@ -1036,7 +1026,6 @@ test("turning confirmation off on edit sends null", async () => {
 
 test("the edit dialog shows a saved confirmer who is no longer eligible", async () => {
   state.capabilities = ["tasks:one_time:update:any"];
-  // The saved confirmer lost tasks:confirm, so they are absent from the eligible list.
   state.confirmers = [];
   state.detail = {
     task: {
@@ -1099,14 +1088,12 @@ test("editing keeps the saved confirmer next to the assignee's suggested manager
   const dialog = descendants(container).find((node) => node.getAttribute?.("role") === "dialog");
   const confirmerLabel = () => descendants(dialog).find((node) => node.getAttribute?.("aria-label")?.startsWith("Confirmer (required):"))?.getAttribute("aria-label");
 
-  // Re-picking the same assignee is not a change: the saved confirmer stays.
   const assigneeTrigger = descendants(dialog).find((node) => node.getAttribute?.("aria-label") === "Assigned To: Ada");
   await act(async () => assigneeTrigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })));
   const sameAssignee = descendants(dialog).find((node) => node.tagName === "BUTTON" && !node.getAttribute?.("aria-label") && descendants(node).some((child) => child.nodeValue === "Ada" || child.textContent === "Ada"));
   await act(async () => reactProps(sameAssignee).onClick());
   expect(confirmerLabel()).toBe("Confirmer (required): Casey");
 
-  // Choosing the manager keeps the saved confirmer as a rendered choice.
   await act(async () => state.selects.get("Morgan")!());
   expect(confirmerLabel()).toBe("Confirmer (required): Morgan");
   expect(descendants(dialog).some((node) => node.textContent === "Casey")).toBe(true);

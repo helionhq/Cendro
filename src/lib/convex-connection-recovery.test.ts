@@ -15,7 +15,6 @@ test("a broken relay doesn't prevent direct recovery, and intentional closes don
   const relay = new Recovering(direct);
   expect(relay.url).toBe("wss://www.cendro.app/api/convex-relay/1.46.0");
   relay.dispatchEvent(new Event("open"));
-  // A platform upgrade followed by an upstream failure is not a healthy route.
   relay.dispatchEvent(new Event("close"));
   const recovered = new Recovering(direct);
   expect(recovered.url).toBe(direct);
@@ -35,7 +34,6 @@ test("startup alternates failed routes across reloads and scopes saved choices t
   const failed = new First(direct);
   expect(failed.url).toBe(direct);
   failed.dispatchEvent(new Event("close"));
-  // A new constructor factory models reloading the module/client.
   const Reloaded = recoveringWebSocket(Socket as unknown as typeof WebSocket, origin);
   const relay = new Reloaded(direct);
   expect(relay.url).toBe(`${origin.replace("https:", "wss:")}/api/convex-relay/1.46.0`);

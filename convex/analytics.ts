@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
-import { analyticsScopedMembershipIds, assertAnalyticsViewAccess, buildSopVisibilityContext, requireMembership, sopListScopeAuth, taskHasVisibleAssignee, visibleAssigneeMembershipIds, visibleSop } from "./permissions";
+import { analyticsScopedMembershipIds, assertAnalyticsViewAccess, buildSopVisibilityContext, requireCompanyAccess, sopListScopeAuth, taskHasVisibleAssignee, visibleAssigneeMembershipIds, visibleSop } from "./permissions";
 import { currentJdCycle, jdRecurrences, localDateField, localDayIndexAt, type JdRecurrence } from "./taskCycles";
 import { jdOccurrencesDueBetween, effectiveCurrentJdCycle, loadWorkCalendar, maxHolidaySpanDays, occurrenceDeadline } from "./workCalendar";
 import { bucketIndexFor, dashboardPeriodValidator, resolveDashboardPeriod, type DashboardPeriod } from "./dashboardTime";
@@ -19,23 +19,12 @@ type Person = {
 };
 
 const dashboardTakeLimit = 500;
-// The dashboard reads every active JD task and every one-time task created in
-// the window. These are the report's explicit ceilings; past them it flags
-// itself incomplete.
 export const dashboardTaskLimit = 4_000;
-// Pre-counted JD totals: one row per due month and assignee set. A year view
-// reads 24 months, so this covers ~400 distinct assignee sets.
 const dashboardJdTotalsLimit = 10_000;
-// Lists show the newest unfinished work; the card totals stay exact.
 const dashboardListLimit = 200;
 
-// Convex bounds a transaction to ~32k document reads; a shared budget keeps a
-// workspace past the ceilings degrading to a truncated report instead of a
-// failed query.
 const dashboardReadBudget = 24_000;
 
-// A cycle's deadline trails its start by at most one recurrence length plus
-// the longest contiguous holiday shift a deadline could have moved through.
 const maxJdCycleDays: Record<JdRecurrence, number> = {
   daily: 1,
   every_other_day: 2,
@@ -49,9 +38,6 @@ const maxJdCycleDays: Record<JdRecurrence, number> = {
 
 type QueryCompleteness = { isTruncated: boolean; truncatedReads: number; remaining: number };
 
-// takeBudgetedRows reserves its full allowance before yielding, so a fan-out
-// of N items can reserve the whole ledger before any refund lands. Waves bound
-// the in-flight reservations so refunds return before the next wave starts.
 const BUDGET_WAVE = 8;
 
 async function mapInWaves<T, R>(items: readonly T[], fn: (item: T) => Promise<R>) {
@@ -62,11 +48,6 @@ async function mapInWaves<T, R>(items: readonly T[], fn: (item: T) => Promise<R>
   return out;
 }
 
-// All dashboard reads share the read budget so one query stays inside Convex's
-// transaction limit; the worst-case scan allowance is reserved before yielding
-// so concurrent callers split the budget instead of double-spending it. Scope
-// and filter metadata is authoritative: when it truncates, callers surface an
-// explicit incomplete-scope state instead of validating filters against it.
 async function takeBudgetedRows<T>(
   completeness: QueryCompleteness,
   take: (limit: number) => Promise<T[]>,
@@ -107,7 +88,7 @@ async function dashboardAccess(
   companyId: Id<"companies">,
   completeness: QueryCompleteness,
 ) {
-  const { membership, company, capabilities: caps } = await requireMembership(ctx, companyId);
+  const { membership, company, capabilities: caps } = await requireCompanyAccess(ctx, companyId);
   assertAnalyticsViewAccess(caps);
 
   const dashboardScope: DashboardScope = caps.has("analytics:view:company") ? "company" : caps.has("analytics:view:managed_scope") ? "managed" : "self";
@@ -124,7 +105,6 @@ async function dashboardAccess(
 async function loadPeople(ctx: QueryCtx, membershipIds: Set<Id<"companyMemberships">>, completeness: QueryCompleteness) {
   const people = new Map<Id<"companyMemberships">, Person>();
   const ids = [...membershipIds];
-  // Each membership costs up to two point reads; keep them inside the budget.
   const affordable = Math.floor(completeness.remaining / 2);
   if (affordable < ids.length) {
     completeness.isTruncated = true;
@@ -135,7 +115,6 @@ async function loadPeople(ctx: QueryCtx, membershipIds: Set<Id<"companyMembershi
   const memberships = await Promise.all(toLoad.map((membershipId) => ctx.db.get(membershipId)));
   const activeMemberships = memberships.filter((m): m is Doc<"companyMemberships"> => Boolean(m?.active));
   const users = await Promise.all(activeMemberships.map((m) => ctx.db.get(m.userId)));
-  // Refund the allowance reserved for user reads that were never needed.
   completeness.remaining += toLoad.length - activeMemberships.length;
   for (let index = 0; index < activeMemberships.length; index += 1) {
     const membership = activeMemberships[index];
@@ -157,8 +136,6 @@ async function loadAssignments(
   membershipIds: Set<Id<"companyMemberships">>,
   completeness: QueryCompleteness,
 ) {
-  // takeBudgetedRows reserves its allowance before yielding; waves bound the
-  // in-flight reservations so refunds settle before the next wave starts.
   const entries = await mapInWaves([...membershipIds], async (membershipId) => {
     const [membershipBranches, membershipDepartments] = await Promise.all([
       takeBudgetedRows(
@@ -203,36 +180,20 @@ async function loadOrg(
   };
 }
 
-/**
- * Loads everything the dashboard endpoints share: the caller's analytics
- * scope, the people and org units inside it, and the branch/department
- * options the caller is allowed to filter by. Branch options never expand
- * through department scopes — only direct manager branch scopes apply.
- */
 async function resolveDashboardScope(
   ctx: QueryCtx,
   companyId: Id<"companies">,
   completeness: QueryCompleteness,
 ) {
   const { membership, company, dashboardScope, scopedIds } = await dashboardAccess(ctx, companyId, completeness);
-  // Each authority source is tracked separately: membership-scope truncation
-  // only relaxes the employee check, and option-list truncation only relaxes
-  // branch/department checks, so unrelated exhaustion cannot widen access.
   const scopedIdsComplete = !completeness.isTruncated;
   const optionsBudgetAlive = completeness.remaining > 0;
-  // Option lists are complete only when the budget was still alive for this
-  // phase and no read truncated inside it; earlier unrelated truncation alone
-  // does not disqualify them. The option phase shares the remaining ledger but
-  // tracks truncation separately so concurrent people/assignment exhaustion
-  // cannot disqualify option lists that loaded fine.
   const optionPhase: QueryCompleteness = {
     get remaining() { return completeness.remaining; },
     set remaining(value) { completeness.remaining = value; },
     isTruncated: false,
     truncatedReads: 0,
   };
-  // People, assignments, and org data are independent reads; the budget ledger
-  // is shared and each read reserves before yielding, so they run concurrently.
   const [people, assignments, org] = await Promise.all([
     loadPeople(ctx, scopedIds, completeness),
     loadAssignments(ctx, scopedIds, completeness),
@@ -272,8 +233,6 @@ async function resolveDashboardScope(
     branchOptions = org.branches.filter((branch) => branchScope.has(branch._id));
     departmentOptions = org.departments.filter((department) => branchScope.has(department.branchId) || departmentScope.has(department._id));
   }
-  // Propagate after every option-phase read — the managed-scope reads above
-  // can still truncate, and callers read completeness from the shared flag.
   if (optionPhase.isTruncated) completeness.isTruncated = true;
   const optionsComplete = optionsBudgetAlive && !optionPhase.isTruncated;
 
@@ -315,19 +274,11 @@ type OneTimeItem = {
   assigneeIds: Id<"companyMemberships">[];
 };
 
-// Outcomes counted together at one instant: a totals segment or one live cycle.
 type JdCount = { at: number; recurrence: JdRecurrence; assigneeIds: Id<"companyMemberships">[]; done: number; missed: number; waiting: number };
 const jdCountDue = (count: JdCount) => count.done + count.missed + count.waiting;
 
 type BucketState = "past" | "current" | "future";
 
-/**
- * The newest unfinished cycles due in the period, for a person view. Missed
- * records are read one bucket at a time, newest first, so a long period stops
- * reading once the list is full instead of scanning its whole ledger. Each
- * bucket's records merge with the completions and requests at the same cycle
- * starts, so the list agrees with the counted outcomes.
- */
 async function loadJdNotDone(
   ctx: QueryCtx,
   tasks: { task: Doc<"jdTasks"> }[],
@@ -348,8 +299,6 @@ async function loadJdNotDone(
     (limit) => ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", task._id).gte("cycleStart", from).lte("cycleStart", to)).take(limit),
   );
 
-  // A cycle that started up to one recurrence plus a holiday shift before the
-  // period can still be due inside it.
   const pendingByTask = new Map(await mapInWaves(tasks, async ({ task }) => {
     const from = period.start - (maxJdCycleDays[task.recurrence] + holidaySpanDays + 1) * 86_400_000;
     return [task._id, await takeBudgetedRows(
@@ -371,10 +320,8 @@ async function loadJdNotDone(
       for (const request of pending) mergedRequests.add(request._id);
       for (const outcome of jdLedgerOutcomes(task, timeZone, { completions: await completionsStartingBetween(task, from, to), missed, pending })) add(task, outcome);
     });
-    // Every bucket left is older than every item listed so far.
     if (items.size >= dashboardListLimit) break;
   }
-  // Requests without a missed record in the buckets read: work still waiting.
   await mapInWaves(tasks, async ({ task }) => {
     const pending = (pendingByTask.get(task._id) ?? []).filter((request) => request.cycleStart !== undefined && !mergedRequests.has(request._id));
     if (pending.length === 0) return;
@@ -396,9 +343,6 @@ export const dashboard = query({
     membershipId: v.optional(v.id("companyMemberships")),
   },
   handler: async (ctx, args) => {
-    // args.now stays in the signature so its rotation re-runs the query, but
-    // all accounting uses server time: a skewed client clock can neither pull
-    // reporting into the future nor shrink it into the past.
     const now = Date.now();
     const completeness: QueryCompleteness = { isTruncated: false, truncatedReads: 0, remaining: dashboardReadBudget };
     const scope = await resolveDashboardScope(ctx, args.companyId, completeness);
@@ -407,10 +351,6 @@ export const dashboard = query({
     if (scope.dashboardScope === "self" && (args.branchId || args.departmentId)) {
       throw new ConvexError("Team filters are not available for your dashboard.");
     }
-    // Scope metadata loaded under the read budget may be incomplete; a check
-    // only runs when its own authority source loaded completely. Filters that
-    // cannot be verified are allowed through, and the effective-scope
-    // intersection still confines results to the viewer's memberships.
     if (scope.scopedIdsComplete && args.membershipId && !scope.scopedIds.has(args.membershipId)) {
       throw new ConvexError("Employee filter is outside your analytics scope.");
     }
@@ -437,10 +377,6 @@ export const dashboard = query({
 
     const period = resolveDashboardPeriod(args.period, now, timeZone);
     const todayEnd = currentJdCycle("daily", now, timeZone).end - 1;
-    // The reads reach far enough back for the earliest bucket and the previous
-    // period, and never past the end of today: a stored row only exists for
-    // work that has happened. Counted totals use the full period bound for
-    // done and waiting work, which can carry a deadline later this period.
     const windowStart = Math.min(period.buckets[0].start, period.previous.start);
     const windowEnd = Math.min(period.end, todayEnd);
     const calendar = await loadWorkCalendar(ctx, args.companyId);
@@ -456,8 +392,6 @@ export const dashboard = query({
         (limit) => ctx.db.query("oneTimeTasks").withIndex("by_companyId_and_createdAt", (q) => q.eq("companyId", args.companyId).gte("createdAt", windowStart).lte("createdAt", windowEnd)).take(limit),
         dashboardTaskLimit,
       ),
-      // Recorded JD outcomes arrive pre-counted (see jdReport.ts), so the read
-      // stays a few rows per month however long the ledger grows.
       takeBudgetedRows(
         completeness,
         (limit) => ctx.db.query("jdReportTotals").withIndex("by_companyId_and_monthStart_and_assigneeKey", (q) => q.eq("companyId", args.companyId).gte("monthStart", currentJdCycle("monthly", windowStart, timeZone).start).lte("monthStart", period.end)).take(limit),
@@ -468,8 +402,6 @@ export const dashboard = query({
       .map((task) => ({ task, assignees: visibleAssigneeMembershipIds(task.assigneeMembershipIds, effectiveIds) }))
       .filter((entry) => entry.assignees.length > 0);
 
-    // Totals rows are keyed by the task's whole assignee set, so a shared task
-    // counts once for the team and once for each visible assignee.
     const jdCounts: JdCount[] = [];
     for (const row of jdTotals) {
       const assigneeIds = visibleAssigneeMembershipIds(row.assigneeMembershipIds, effectiveIds);
@@ -480,10 +412,6 @@ export const dashboard = query({
       }
     }
 
-    // An elapsed cycle nobody recorded yet is missed, but the hourly
-    // missed-cycle job has not written it into the ledger (or the totals).
-    // Reconstruct those from each task's cycle floor, skipping any cycle that
-    // already has a row; the completion stamp's cycle is counted in the totals.
     const unrecordedJdItems: JdItem[] = [];
     await mapInWaves(visibleJdTasks, async ({ task, assignees }) => {
       const elapsed = jdOccurrencesDueBetween(calendar, task.recurrence, task.cycleStartedAt, now, windowStart, windowEnd, 200, timeZone);
@@ -491,9 +419,6 @@ export const dashboard = query({
       const candidates = elapsed.occurrences.filter((cycle) => cycle.deadline - 1 < now && !(task.status === "completed" && task.statusCycleStart === cycle.start));
       if (candidates.length === 0) return;
       const from = Math.min(...candidates.map((cycle) => cycle.start));
-      // Track this task's reads separately: an absent row only proves a cycle
-      // unrecorded when the whole range loaded. Otherwise its outcome may
-      // already be in the totals, so the reconstruction must not add a miss.
       const taskPhase: QueryCompleteness = {
         get remaining() { return completeness.remaining; },
         set remaining(value) { completeness.remaining = value; },
@@ -520,12 +445,6 @@ export const dashboard = query({
     });
     for (const item of unrecordedJdItems) jdCounts.push({ at: item.at, recurrence: item.recurrence, assigneeIds: item.assigneeIds, done: 0, missed: 1, waiting: 0 });
 
-    // A current period also reports work that is due before it closes, so a
-    // running month can say "3 JDs due on the 31st" instead of a bare zero.
-    // The open cycle carries a still-pending shifted deadline: on Monday
-    // morning the default calendar's weekly deadline belongs to last week's
-    // grid cycle, not the raw cycle that started that day. Completing or
-    // submitting a cycle stamps it on the task.
     const upcomingByRecurrence = new Map<JdRecurrence, number[]>();
     if (period.isCurrent) {
       for (const { task } of visibleJdTasks) {
@@ -611,9 +530,6 @@ export const dashboard = query({
       jd: { due: 0, done: 0, completionRate: null },
       tasks: { assigned: 0, done: 0, completionRate: null },
     }));
-    // A bar stays empty until its dates arrive: work finished ahead of a later
-    // deadline would otherwise show a future bar as complete. Period totals
-    // above still count it.
     const openBucketIndex = (at: number) => {
       const index = bucketIndexFor(period.buckets, at);
       return index === -1 || bucketRows[index].state === "future" ? -1 : index;
@@ -814,7 +730,7 @@ export const dashboard = query({
 });
 
 async function analyticsSummary(ctx: QueryCtx, args: { companyId: Id<"companies"> }) {
-  const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+  const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
   assertAnalyticsViewAccess(caps);
   const completeness: QueryCompleteness = { isTruncated: false, truncatedReads: 0, remaining: dashboardReadBudget };
   const scoped = await analyticsScopedMembershipIds(

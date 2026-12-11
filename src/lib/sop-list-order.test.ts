@@ -130,7 +130,6 @@ describe("sop list ordering", () => {
     expect(filterSopListRows(rows, { branchId: "branch-1" }).map((sop) => sop._id)).toEqual(["branch"]);
     expect(filterSopListRows(rows, { userMembershipId: "employee-2" }).map((sop) => sop._id)).toEqual(["person"]);
     expect(filterSopListRows(rows, { view: "my" }).map((sop) => sop._id)).toEqual(["company"]);
-    // The Person filter only applies to the All view.
     expect(filterSopListRows(rows, { view: "my", userMembershipId: "employee-2" }).map((sop) => sop._id)).toEqual(["company"]);
     expect(filterSopListRows(rows, {}).map((sop) => sop._id)).toEqual(["company", "branch", "person"]);
   });

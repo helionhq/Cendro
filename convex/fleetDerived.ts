@@ -22,11 +22,6 @@ export type ServiceStatus = {
   daysRemaining: number | null;
 };
 
-/**
- * Due status is derived on every read, never stored. The next due odometer is
- * the last service odometer plus the interval; the next due date is the last
- * service date plus the interval. Either passing makes the vehicle overdue.
- */
 export function computeServiceStatus(args: {
   serviceIntervalKm?: number | null;
   serviceIntervalDays?: number | null;
@@ -114,18 +109,11 @@ export type FuelFill = {
 
 export type FuelPoint = FuelFill & {
   kmPerL: number | null;
-  /** Odometer distance since the previous fill-up, in km. */
   kmSincePrevious: number | null;
   medianKmPerL: number | null;
   anomaly: boolean;
 };
 
-/**
- * Full-to-full efficiency: for every fill-up after the first, km/L is the
- * odometer distance since the previous fill-up divided by this fill-up's
- * litres. An anomaly is a value below 75% of the median of that vehicle's
- * previous up-to-5 efficiencies, judged only with at least 3 prior values.
- */
 export function computeFuelSeries(fills: readonly FuelFill[]): FuelPoint[] {
   const sorted = [...fills].sort((a, b) =>
     a.filledAt === b.filledAt
@@ -169,7 +157,6 @@ export type MonthWindows = {
   threeMonthsAgoStart: number;
 };
 
-/** Company-local month boundaries, reusing the JD calendar grid. */
 export function fleetMonthWindows(now: number, timeZone: string | null | undefined): MonthWindows {
   const current = currentJdCycle("monthly", now, timeZone);
   const previousStart = previousJdCycleStart(current.start, "monthly", timeZone);
@@ -191,12 +178,6 @@ export type SpendSummary = {
   hasThreeMonthsHistory: boolean;
 };
 
-/**
- * A spike is this month's spend already above 130% of the previous three
- * complete months' average, only once the company has three months of history.
- * History is determined by the caller from the true earliest fill-up, because
- * the insight scan deliberately loads only the recent window.
- */
 export function computeSpendSummary(
   fills: readonly { filledAt: number; amount: number }[],
   windows: MonthWindows,

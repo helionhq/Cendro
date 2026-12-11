@@ -128,7 +128,6 @@ describe("task workbook pure helpers", () => {
     ]);
     const sheets = await readXlsxFile(await workbook.toBlob());
     const taskSheet = sheets.find((sheet) => sheet.sheet === "One-Time Tasks")!;
-    // Blank means "leave unchanged" on import; an explicit false still writes No.
     expect(taskSheet.data[1][10]).toBeNull();
     expect(taskSheet.data[1][11]).toBeNull();
     expect(taskSheet.data[2][10]).toBe("No");
@@ -160,11 +159,9 @@ describe("task workbook pure helpers", () => {
       { sheet: "JD Tasks", data: [["Code", "Title", "Description", "Notes", "Frequency", "Time", "Quantity", "Assignee Emails", "Is Actve"], ["JD-001", "Daily maintenance", "", "", "daily", "", "", "admin@example.com", "No"], ["JD-002", "Other", "", "", "weekly", "", "", "admin@example.com", ""]] },
     ], "company-1", "jd");
     expect(parsed.rows).toHaveLength(2);
-    // The unrecognized column is not applied, but the dropped value is surfaced.
     expect(parsed.rows[0]).toMatchObject({ reference: "JD-001", isActive: null });
     expect(parsed.rows[0].presentFields).not.toContain("isActive");
     expect(parsed.rows[0].warnings).toContain("Column 9 has a value but its header is not \"Is Active\"; the value was ignored.");
-    // Rows with an empty cell under the unrecognized header lose nothing and stay quiet.
     expect(parsed.rows[1].warnings).toHaveLength(0);
   });
 
@@ -182,7 +179,6 @@ describe("task workbook pure helpers", () => {
     expect(parsed.rows[0]).toMatchObject({ evidenceRequired: true });
     expect(parsed.rows[0].presentFields).toContain("evidenceRequired");
     expect(parsed.rows[1]).toMatchObject({ evidenceRequired: false });
-    // A blank cell leaves the field absent so an update preserves it.
     expect(parsed.rows[2]).toMatchObject({ evidenceRequired: null });
     expect(parsed.rows[2].presentFields).not.toContain("evidenceRequired");
     expect(parsed.rows[3]).toMatchObject({ evidenceRequired: null });
@@ -200,7 +196,6 @@ describe("task workbook pure helpers", () => {
     ], "company-1", "jd");
     expect(parsed.rows[0]).toMatchObject({ reference: "JD-001", isActive: null, evidenceRequired: true });
     expect(parsed.rows[0].presentFields).toContain("evidenceRequired");
-    // The shifted column is the evidence header, not a broken Is Active header.
     expect(parsed.rows[0].warnings).toEqual([]);
   });
 
@@ -228,7 +223,6 @@ describe("task workbook pure helpers", () => {
         ["TSK-002", "Empty value", "", "", "", "medium", "", "", "admin@example.com", ""],
       ] },
     ], "company-1", "one_time");
-    // The absent column is still not imported, but its dropped value is surfaced.
     expect(parsed.rows[0]).toMatchObject({ evidenceRequired: null });
     expect(parsed.rows[0].presentFields).not.toContain("evidenceRequired");
     expect(parsed.rows[0].warnings).toContain("Column 10 has a value but its header is not \"Evidence Required\"; the value was ignored.");
@@ -251,7 +245,6 @@ describe("task workbook pure helpers", () => {
     expect(parsed.rows[0]).toMatchObject({ confirmationRequired: true, confirmerEmail: "manager@example.com" });
     expect(parsed.rows[0].presentFields).toEqual(expect.arrayContaining(["confirmationRequired", "confirmerEmail"]));
     expect(parsed.rows[1]).toMatchObject({ confirmationRequired: false, confirmerEmail: null });
-    // Blank leaves both fields absent so an update preserves the current confirmer.
     expect(parsed.rows[2]).toMatchObject({ confirmationRequired: null, confirmerEmail: null });
     expect(parsed.rows[2].presentFields).not.toContain("confirmationRequired");
     expect(parsed.rows[3].warnings).toContain("Confirmation required needs a confirmer email.");

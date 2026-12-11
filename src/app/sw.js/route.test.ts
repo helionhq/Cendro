@@ -6,7 +6,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-// The build marker is read at module load, so each value needs a fresh import.
 async function workerFor(build: string) {
   vi.resetModules();
   vi.stubEnv("NEXT_PUBLIC_APP_BUILD", build);

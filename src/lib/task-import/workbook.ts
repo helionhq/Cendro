@@ -51,18 +51,12 @@ export type ParsedWorkbook = {
   rows: TaskImportDraft[];
 };
 
-// "Is Active", "Evidence Required", "Confirmation required" and "Confirmer
-// email" trail the required headers so older sheets without them still parse;
-// export always writes them and import treats them as optional. Optional
-// columns are resolved by header name where possible, because deleting an
-// earlier optional column shifts later ones.
 const jdRequiredHeaderCount = 8;
 const evidenceFallbackIndex = 9;
 const confirmationFallbackIndex = 10;
 const confirmerEmailFallbackIndex = 11;
 const jdHeaders = ["Code", "Title", "Description", "Notes", "Frequency", "Time", "Quantity", "Assignee Emails", "Is Active", "Evidence Required", "Confirmation required", "Confirmer email"] as const;
 const oneTimeHeaders = ["Code", "Title", "Description", "Notes", "Due Date", "Priority", "Time", "Quantity", "Assignee Emails", "Evidence Required", "Confirmation required", "Confirmer email"] as const;
-// The trailing optional columns are not required for the one-time sheet.
 const oneTimeRequiredHeaderCount = 9;
 
 const metadataKeyAliases: Record<string, keyof WorkbookMetadata> = {
@@ -249,19 +243,11 @@ function optionalColumnState(row: readonly unknown[], name: string, fallbackInde
   return { index: fallbackIndex, state: header === "" || shiftedHeaders.includes(header) ? "absent" : "unrecognized" };
 }
 
-// The legacy "Status" column from older exports is silently ignored; any
-// other nonempty ninth header (e.g. a misspelled "Is Actve") is flagged per
-// row so lifecycle edits cannot vanish without a warning. A sheet whose
-// optional Is Active column was deleted may hold a later optional column in
-// that slot, which is not an active-state header and must stay quiet.
 function activeColumnState(row: readonly unknown[], kind: TaskImportKind): OptionalColumn {
   if (kind !== "jd") return { index: jdRequiredHeaderCount, state: "absent" };
   return optionalColumnState(row, "is active", jdRequiredHeaderCount, ["status", "evidence required", "confirmation required", "confirmer email"]);
 }
 
-// The remaining optional columns resolve by name so they survive optional-
-// column shifts. When a header is missing, a nonempty value in its usual slot
-// is surfaced so the dropped value is not silent.
 function evidenceColumnState(row: readonly unknown[]): OptionalColumn {
   return optionalColumnState(row, "evidence required", evidenceFallbackIndex, ["confirmation required", "confirmer email"]);
 }
@@ -450,9 +436,6 @@ function taskRows(kind: TaskImportKind, tasks: readonly ExportTask[]): WriteShee
   const rows: WriteSheetData = [headers];
   for (const task of tasks) {
     const evidenceCell = textCell(task.evidenceRequired === true ? "Yes" : "No");
-    // A missing flag means the caller does not know the state (e.g. a selected
-    // row whose confirmer could not be resolved); a blank cell leaves import
-    // unchanged instead of silently clearing the confirmer.
     const confirmationCell = task.confirmationRequired == null ? null : textCell(task.confirmationRequired ? "Yes" : "No");
     const confirmerEmailCell = textCell(task.confirmationRequired === true ? task.confirmerEmail : null);
     const values: Cell[] = kind === "jd"

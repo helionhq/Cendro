@@ -3,9 +3,6 @@ import type { DataModel, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { currentJdCycle } from "./taskCycles";
 
-// Kept apart from jdReport.ts: functions.ts loads these triggers before any
-// mutation module, so this file must not import one.
-
 export type JdReportWork = {
   months: { jdTaskId: Id<"jdTasks">; monthStart: number }[];
   tasks: Id<"jdTasks">[];
@@ -19,10 +16,6 @@ type PendingWork = {
   timeZones: Map<Id<"companies">, string | null>;
 };
 
-// A mutation can write many rows of one task-month (the missed-cycle job
-// records a batch at once), so triggers only note what changed and the report
-// is refreshed once, when the mutation finishes. Keyed by the mutation's own
-// scheduler, which every trigger ctx and the finished ctx share.
 const pendingByMutation = new WeakMap<object, PendingWork>();
 
 function pending(ctx: MutationCtx) {
@@ -34,7 +27,6 @@ function pending(ctx: MutationCtx) {
   return work;
 }
 
-/** The report work this mutation's writes created, or null when there is none. */
 export function takeJdReportWork(ctx: MutationCtx): JdReportWork | null {
   const work = pendingByMutation.get(ctx.scheduler);
   pendingByMutation.delete(ctx.scheduler);
@@ -64,15 +56,11 @@ export function registerJdReportTriggers(triggers: Triggers<DataModel>) {
   });
   triggers.register("jdTasks", async (ctx, change) => {
     const { oldDoc, newDoc } = change;
-    // A new task has no ledger yet.
     if (!oldDoc) return;
-    // Pausing, recurrence, and assignees reshape the whole history. Status
-    // changes reach the report through the ledger rows they write.
     if (!newDoc || oldDoc.pausedAt !== newDoc.pausedAt || oldDoc.recurrence !== newDoc.recurrence || oldDoc.assigneeMembershipIds.join() !== newDoc.assigneeMembershipIds.join()) {
       pending(ctx).tasks.add(change.id);
     }
   });
-  // Months and week segments are company-local.
   triggers.register("companies", async (ctx, change) => {
     if (change.oldDoc && change.newDoc && change.oldDoc.timeZone !== change.newDoc.timeZone) pending(ctx).companies.add(change.id);
   });

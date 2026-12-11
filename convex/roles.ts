@@ -3,13 +3,7 @@ import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import {
-  assertRoleManagerRemains,
-  ensureDefaultRoles,
-  requireCapability,
-  requireMembership,
-  roleDocByName,
-} from "./permissions";
+import { assertRoleManagerRemains, ensureDefaultRoles, requireCapability, requireCompanyAccess, roleDocByName } from "./permissions";
 import { defaultRoleCapabilities, isKnownCapability, type Capability } from "../src/lib/permissions";
 import { nonEmpty } from "./validation";
 
@@ -79,11 +73,6 @@ async function membershipsWithRole(ctx: MutationCtx, companyId: Id<"companies">,
   return rows;
 }
 
-/**
- * Deletes legacy per-user override rows and clears the deprecated invitation
- * field. Runs inside role mutations and invitation flows so migrated
- * deployments are cleaned automatically on first use.
- */
 async function deleteLegacyOverrideRows(ctx: MutationCtx, companyId: Id<"companies">) {
   for await (const membership of ctx.db
     .query("companyMemberships")
@@ -104,7 +93,6 @@ async function deleteLegacyOverrideRows(ctx: MutationCtx, companyId: Id<"compani
   }
 }
 
-/** One-time release backfill for untouched default Admin roles, not customized roles. */
 export const enableJdLifecycleDefaults = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
@@ -123,7 +111,6 @@ export const enableJdLifecycleDefaults = internalMutation({
   },
 });
 
-/** One-time release backfill for untouched default Admin and Manager roles, not customized roles. */
 export const enableTaskConfirmationDefaults = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
@@ -144,7 +131,6 @@ export const enableTaskConfirmationDefaults = internalMutation({
   },
 });
 
-/** One-time release backfill for untouched default Admin and Manager roles, not customized roles. */
 export const enableFleetDefaults = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
@@ -169,7 +155,7 @@ export const enableFleetDefaults = internalMutation({
 export const ensureDefaults = mutation({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    await requireMembership(ctx, args.companyId);
+    await requireCompanyAccess(ctx, args.companyId);
     await ensureDefaultRoles(ctx, args.companyId);
     await deleteLegacyOverrideRows(ctx, args.companyId);
     return null;
@@ -232,8 +218,6 @@ export const update = mutation({
         if (invitation.role === role.name) patch.role = name;
         if (invitation.targetMembershipId) {
           const previous = beforeUpdatedAt.get(invitation.targetMembershipId);
-          // Refresh the snapshot only when it still matched the membership
-          // before this rename; an already-stale invitation must stay stale.
           if (previous !== undefined && invitation.targetMembershipUpdatedAt === previous) {
             patch.targetMembershipUpdatedAt = now;
           }

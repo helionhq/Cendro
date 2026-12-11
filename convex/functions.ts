@@ -9,11 +9,6 @@ import { registerJdReportTriggers, takeJdReportWork } from "./jdReportTriggers";
 const triggers = new Triggers<DataModel>();
 registerJdReportTriggers(triggers);
 
-// Every mutation writes through the triggers, and derived tables catch up in
-// the same transaction once the handler succeeds, so they never disagree with
-// their sources. The report update runs as a nested mutation: importing it
-// here would cycle back through the modules that import these builders.
-// ESLint enforces these builders over the raw ones.
 const withDerivedTables = {
   args: {},
   input: (ctx: MutationCtx) => ({

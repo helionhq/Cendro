@@ -18,7 +18,6 @@ const padLengths: Record<ReferenceKind, number> = {
 
 export const MAX_REFERENCE_NUMBER = 999_999_999_999_999;
 
-/** Allocates a company-scoped, human-readable reference inside the caller's transaction. */
 export async function nextReference(ctx: MutationCtx, companyId: Id<"companies">, kind: ReferenceKind) {
   const counter = await ctx.db
     .query("referenceCounters")
@@ -36,10 +35,6 @@ export async function nextReference(ctx: MutationCtx, companyId: Id<"companies">
   return `${prefixes[kind]}-${String(number).padStart(padLengths[kind], "0")}`;
 }
 
-/**
- * Ensures the company-scoped reference counter is at least as large as the numeric part
- * of an explicitly assigned reference (e.g. from an imported task).
- */
 export async function syncReferenceCounter(
   ctx: MutationCtx,
   companyId: Id<"companies">,

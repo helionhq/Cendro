@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
 
-import { convexTest } from "convex-test";
+import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import { currentJdCycle, nextJdCycleStart, previousJdCycleStart } from "./taskCycles";
 
@@ -10,6 +11,10 @@ const modules = import.meta.glob("./**/*.ts");
 
 function identity(key: string, email = `${key}@example.com`) {
   return { tokenIdentifier: `clerk|${key}`, subject: key, issuer: "https://clerk.test", email, name: key };
+}
+
+function missedRecords(t: TestConvex<typeof schema>, taskId: Id<"jdTasks">) {
+  return t.run((ctx) => ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).order("desc").collect());
 }
 
 function utc(year: number, month: number, day: number, hour = 0, minute = 0) {
@@ -21,8 +26,6 @@ async function seedCompany(timeZone = "UTC") {
   const ids = await t.run(async (ctx) => {
     const now = Date.now();
     const companyId = await ctx.db.insert("companies", { name: "Acme", timeZone, createdAt: now });
-    // These tests assert the raw recurrence grid; an all-week calendar keeps
-    // the work-calendar overlay out of the picture.
     await ctx.db.insert("companyCalendars", { companyId, workingDays: [0, 1, 2, 3, 4, 5, 6], updatedAt: now });
     const adminUserId = await ctx.db.insert("appUsers", { clerkSubject: "clerk|admin", email: "admin@example.com", firstName: "Admin", secondName: "", createdAt: now, updatedAt: now });
     const adminMembershipId = await ctx.db.insert("companyMemberships", { companyId, userId: adminUserId, role: "Admin", active: true, createdAt: now, updatedAt: now });
@@ -118,11 +121,10 @@ describe("JD task cycle behavior", () => {
 
     vi.setSystemTime(utc(2026, 6, 29));
     await t.withIdentity(identity("admin")).mutation(api.tasks.updateJd, { companyId, taskId, title: "Weekly review", description: "", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
-    // Missed-cycle catch-up runs as a scheduled mutation off the edit path.
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const detail = await t.withIdentity(identity("admin")).query(api.tasks.getJd, { companyId, taskId });
     const rows = await t.withIdentity(identity("admin")).query(api.tasks.listJdRows, { companyId, frequency: "weekly", paginationOpts: { numItems: 10, cursor: null } });
-    const records = await t.withIdentity(identity("admin")).query(api.tasks.listJdCycleRecords, { companyId, taskId });
+    const records = await missedRecords(t, taskId);
 
     expect(detail.task.state.rawStatus).toBe("due");
     expect(detail.task.state.isOverdue).toBe(false);
@@ -137,11 +139,9 @@ describe("JD task cycle behavior", () => {
 
     vi.setSystemTime(utc(2026, 6, 29, 12));
     await t.withIdentity(identity("admin")).mutation(api.tasks.updateJd, { companyId, taskId, title: "Weekly review", description: "", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
-    // Deferred catch-up reconstructs the old weekly grid from the snapshot
-    // passed by updateJd — by now the task document already says "daily".
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-    const records = await t.withIdentity(identity("admin")).query(api.tasks.listJdCycleRecords, { companyId, taskId });
+    const records = await missedRecords(t, taskId);
     const detail = await t.withIdentity(identity("admin")).query(api.tasks.getJd, { companyId, taskId });
     expect(detail.task.recurrence).toBe("daily");
     expect(records).toHaveLength(4);
@@ -173,7 +173,7 @@ describe("JD task cycle behavior", () => {
       });
     });
 
-    await expect(t.withIdentity(identity("admin")).query(api.tasks.listJdCycleRecords, { companyId, taskId })).resolves.toEqual([
+    await expect(missedRecords(t, taskId)).resolves.toEqual([
       expect.objectContaining({ scheduleGeneration: 1 }),
     ]);
   });
@@ -204,8 +204,7 @@ describe("JD task cycle behavior", () => {
     vi.setSystemTime(utc(2026, 1, 1, 12));
     const { t, companyId, adminMembershipId } = await seedCompany();
     const taskId = await t.withIdentity(identity("admin")).mutation(api.tasks.createJd, { companyId, title: "Daily check", description: "", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeJd, { companyId, taskId });
-    // Simulate pre-ledger data: the stamped status survives, the row is gone.
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
     await t.run(async (ctx) => {
       for (const row of await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect()) {
         await ctx.db.delete(row._id);
@@ -216,11 +215,8 @@ describe("JD task cycle behavior", () => {
     await t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
     const records = await t.run(async (ctx) => await ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect());
 
-    // Jan 1 stays completed via statusCycleStart; only Jan 2–3 are missed.
     expect(records.map((record) => record.cycleStart).sort()).toEqual([utc(2026, 1, 2), utc(2026, 1, 3)]);
 
-    // The stamped cycle is materialized as a completion row so analytics keep
-    // counting it once the task's cycle floor advances past it.
     const completions = await t.run(async (ctx) => await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect());
     expect(completions).toMatchObject([{ cycleStart: utc(2026, 1, 1), cycleEnd: utc(2026, 1, 2) }]);
   });
@@ -229,9 +225,7 @@ describe("JD task cycle behavior", () => {
     vi.setSystemTime(utc(2026, 1, 1, 12));
     const { t, companyId, adminMembershipId } = await seedCompany();
     const taskId = await t.withIdentity(identity("admin")).mutation(api.tasks.createJd, { companyId, title: "Daily check", description: "", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeJd, { companyId, taskId });
-    // Simulate pre-ledger data: the stamp survives, the completion row is gone,
-    // and an older run already recorded the same cycle as missed.
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
     await t.run(async (ctx) => {
       for (const row of await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect()) {
         await ctx.db.delete(row._id);
@@ -244,11 +238,7 @@ describe("JD task cycle behavior", () => {
     const completions = await t.run(async (ctx) => await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect());
     const records = await t.run(async (ctx) => await ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).collect());
 
-    // The missed record must not suppress the durable completion row; once the
-    // stamp advances, the row is the only evidence the cycle was completed.
     expect(completions).toMatchObject([{ cycleStart: utc(2026, 1, 1), cycleEnd: utc(2026, 1, 2) }]);
-    // The stale missed record for that completed cycle is removed; Jan 2–3 are
-    // genuinely missed and keep their records.
     expect(records).toMatchObject([
       { cycleStart: utc(2026, 1, 2), status: "missed" },
       { cycleStart: utc(2026, 1, 3), status: "missed" },
@@ -265,19 +255,16 @@ describe("JD task cycle behavior", () => {
     const countBefore = await t.query(internal.tasks.countMissedJdCycles, { companyId });
     expect(countBefore.count).toBeGreaterThan(0);
 
-    // Run reset and clear
     await t.mutation(internal.tasks.resetAndClearMissedJdCycles, { companyId, now: utc(2026, 1, 15, 12) });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
     const countAfter = await t.query(internal.tasks.countMissedJdCycles, { companyId });
     expect(countAfter.count).toBe(0);
 
-    // Verify task still exists and cycleStartedAt was reset
     const taskAfter = await t.run(async (ctx) => await ctx.db.get(taskId));
     expect(taskAfter).not.toBeNull();
     expect(taskAfter?.status).toBe("due");
 
-    // Re-run the hourly cron: it must NOT re-insert old missed records
     await t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
     const countAfterCron = await t.query(internal.tasks.countMissedJdCycles, { companyId });
     expect(countAfterCron.count).toBe(0);
@@ -288,7 +275,6 @@ describe("JD task cycle behavior", () => {
     vi.setSystemTime(start);
     const { t, companyId, adminMembershipId } = await seedCompany();
 
-    // Create 105 tasks to cross the 100-item batch pagination limit
     await t.run(async (ctx) => {
       for (let i = 0; i < 105; i++) {
         await ctx.db.insert("jdTasks", {
@@ -307,28 +293,23 @@ describe("JD task cycle behavior", () => {
       }
     });
 
-    // Advance 4 days so cycles elapse
     const now = utc(2026, 1, 5, 12);
     vi.setSystemTime(now);
 
-    // Record missed cycles across batches
     await t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
     const countBefore = await t.query(internal.tasks.countMissedJdCycles, { companyId });
     expect(countBefore.count).toBeGreaterThan(100);
 
-    // Start reset and clearing; it must chain across 2 task reset pages, then clear
     await t.mutation(internal.tasks.resetAndClearMissedJdCycles, { companyId, now });
 
-    // Interleave an hourly cron run before finishing all scheduled work
     await t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
     const countAfter = await t.query(internal.tasks.countMissedJdCycles, { companyId });
     expect(countAfter).toEqual({ count: 0, hasMore: false });
 
-    // Ensure all 105 tasks are reset and none recreated by cron
     await t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
@@ -349,7 +330,7 @@ describe("JD task cycle behavior", () => {
     });
     const firstCycle = await admin.query(api.tasks.getJd, { companyId, taskId });
     const completedCycleStart = firstCycle.task.state.currentCycleStart;
-    await admin.mutation(api.tasks.completeJd, { companyId, taskId, evidence: { text: "Cycle A proof" } });
+    await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId, evidence: { text: "Cycle A proof" } });
 
     vi.setSystemTime(utc(2026, 6, 29, 12));
     const current = await admin.query(api.tasks.getJd, { companyId, taskId });
@@ -371,14 +352,13 @@ describe("JD task cycle behavior", () => {
     vi.setSystemTime(utc(2026, 6, 25, 12));
     const { t, companyId, adminMembershipId } = await seedCompany();
     const taskId = await t.withIdentity(identity("admin")).mutation(api.tasks.createJd, { companyId, title: "Weekly review", description: "", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
-    await t.withIdentity(identity("admin")).mutation(api.tasks.completeJd, { companyId, taskId });
+    await t.withIdentity(identity("admin")).mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
 
     vi.setSystemTime(utc(2026, 6, 29));
     await t.withIdentity(identity("admin")).mutation(api.tasks.updateJd, { companyId, taskId, title: "Weekly review", description: "", recurrence: "weekly", assigneeMembershipIds: [adminMembershipId] });
-    // Missed-cycle catch-up runs as a scheduled mutation off the edit path.
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const detail = await t.withIdentity(identity("admin")).query(api.tasks.getJd, { companyId, taskId });
-    const records = await t.withIdentity(identity("admin")).query(api.tasks.listJdCycleRecords, { companyId, taskId });
+    const records = await missedRecords(t, taskId);
 
     expect(detail.task.state.rawStatus).toBe("due");
     expect(records).toEqual([]);
@@ -423,7 +403,6 @@ describe("fixed JD calendar cycle boundaries", () => {
         for (let index = 0; index < 100; index++) start = previousJdCycleStart(start, "daily", zone);
         expect(start).toBe(utc(2026, 3, 18, 19));
       }
-      // Karachi, the failed attempt for the invalid zone, and its GMT+5 fallback.
       expect(constructed.mock.calls.length).toBeLessThanOrEqual(3);
     } finally {
       constructed.mockRestore();

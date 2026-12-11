@@ -14,7 +14,6 @@ describe("SOP authorization hardening", () => {
   test("Employee can only view company SOPs or SOPs scoped to them / their branch / department", async () => {
     const f = await createAuthzFixture();
 
-    // Admin creates Company-wide SOP
     const companySopId = await f.asUser("adminA").mutation(api.sops.create, {
       companyId: f.companyA,
       title: "Company Safety Policy",
@@ -25,7 +24,6 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // Admin creates Branch SOP for Branch 1 (Employee 1 is in Branch 1)
     const branch1SopId = await f.asUser("adminA").mutation(api.sops.create, {
       companyId: f.companyA,
       title: "Branch 1 Guidelines",
@@ -36,7 +34,6 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // Admin creates Branch SOP for Branch 2 (Employee 1 is NOT in Branch 2)
     const branch2SopId = await f.asUser("adminA").mutation(api.sops.create, {
       companyId: f.companyA,
       title: "Branch 2 Guidelines",
@@ -47,7 +44,6 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // Admin creates User SOP for Employee 2
     const user2SopId = await f.asUser("adminA").mutation(api.sops.create, {
       companyId: f.companyA,
       title: "Employee 2 Instructions",
@@ -58,21 +54,18 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [f.employee2M],
     });
 
-    // Employee 1 CAN view Company SOP
     const companySop = await f.asUser("employeeA1").query(api.sops.get, {
       companyId: f.companyA,
       sopId: companySopId,
     });
     expect(companySop.title).toBe("Company Safety Policy");
 
-    // Employee 1 CAN view Branch 1 SOP
     const branch1Sop = await f.asUser("employeeA1").query(api.sops.get, {
       companyId: f.companyA,
       sopId: branch1SopId,
     });
     expect(branch1Sop.title).toBe("Branch 1 Guidelines");
 
-    // Employee 1 CANNOT view Branch 2 SOP (returns NOT_FOUND / throws)
     await expect(
       f.asUser("employeeA1").query(api.sops.get, {
         companyId: f.companyA,
@@ -80,7 +73,6 @@ describe("SOP authorization hardening", () => {
       })
     ).rejects.toThrow("SOP not found.");
 
-    // Employee 1 CANNOT view Employee 2's user SOP
     await expect(
       f.asUser("employeeA1").query(api.sops.get, {
         companyId: f.companyA,
@@ -133,7 +125,6 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // Manager CANNOT delete Company SOP
     await expect(
       f.asUser("managerA").mutation(api.sops.remove, {
         companyId: f.companyA,
@@ -141,7 +132,6 @@ describe("SOP authorization hardening", () => {
       })
     ).rejects.toThrow();
 
-    // Manager CAN delete Branch 1 SOP (within managed branch scope)
     await expect(
       f.asUser("managerA").mutation(api.sops.remove, {
         companyId: f.companyA,
@@ -163,7 +153,6 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // Manager CANNOT update to company scope
     await expect(
       f.asUser("managerA").mutation(api.sops.updateScope, {
         companyId: f.companyA,
@@ -175,7 +164,6 @@ describe("SOP authorization hardening", () => {
       })
     ).rejects.toThrow();
 
-    // Manager CANNOT update to unmanaged branch 2
     await expect(
       f.asUser("managerA").mutation(api.sops.updateScope, {
         companyId: f.companyA,
@@ -219,7 +207,6 @@ describe("SOP authorization hardening", () => {
       companyId: f.companyA,
       sopId: companySopId,
     });
-    // Company SOP: Manager cannot update or delete company SOP
     expect(managerView.canUpdate).toBe(false);
     expect(managerView.canDelete).toBe(false);
   });
@@ -237,54 +224,31 @@ describe("SOP authorization hardening", () => {
       userMembershipIds: [],
     });
 
-    // By default, employee can list rows
-    const beforeRows = await f.asUser("employeeA1").query(api.sops.listRows, {
-      companyId: f.companyA,
-    });
-    expect(beforeRows.length).toBe(1);
+    const rows = () => f.asUser("employeeA1").query(api.sops.listOrderingRows, { companyId: f.companyA, paginationOpts: { cursor: null, numItems: 10 } });
+    expect((await rows()).page).toHaveLength(1);
 
-    const beforeList = await f.asUser("employeeA1").query(api.sops.list, {
-      companyId: f.companyA,
-      paginationOpts: { cursor: null, numItems: 10 },
-    });
-    expect(beforeList.page.length).toBe(1);
-
-    // Remove sops:view:self from the Employee role
     await f.setRoleCapabilities(
       f.companyA,
       "Employee",
       defaultRoleCapabilities.Employee.filter((capability) => capability !== "sops:view:self"),
     );
 
-    // Employee cannot list rows anymore
-    const afterRows = await f.asUser("employeeA1").query(api.sops.listRows, {
-      companyId: f.companyA,
-    });
-    expect(afterRows.length).toBe(0);
-
-    const afterList = await f.asUser("employeeA1").query(api.sops.list, {
-      companyId: f.companyA,
-      paginationOpts: { cursor: null, numItems: 10 },
-    });
-    expect(afterList.page.length).toBe(0);
+    expect((await rows()).page).toHaveLength(0);
   });
 
   test("Task or analytics capabilities do not widen SOP managed scope or filter options", async () => {
     const f = await createAuthzFixture();
 
-    // Grant the Manager role tasks:jd:view:any and analytics:view:company
     await f.setRoleCapabilities(f.companyA, "Manager", [
       ...defaultRoleCapabilities.Manager,
       "tasks:jd:view:any",
       "analytics:view:company",
     ]);
 
-    // Get filter options for managerA
     const filters = await f.asUser("managerA").query(api.sops.filterOptions, {
       companyId: f.companyA,
     });
 
-    // Manager should only see their managed branch (branchA1) and managed department (deptA1), NOT branchA2 or deptA2
     const branchIds = filters.branches.map((b) => b._id);
     expect(branchIds).toContain(f.branchA1);
     expect(branchIds).not.toContain(f.branchA2);
@@ -293,7 +257,6 @@ describe("SOP authorization hardening", () => {
     expect(deptIds).toContain(f.deptA1);
     expect(deptIds).not.toContain(f.deptA2);
 
-    // Manager cannot create an SOP targeted to branchA2 (outside managed scope)
     await expect(
       f.asUser("managerA").mutation(api.sops.create, {
         companyId: f.companyA,
@@ -310,14 +273,12 @@ describe("SOP authorization hardening", () => {
   test("Manager with sops:view:company and sops:manage:user cannot target users outside manager scope", async () => {
     const f = await createAuthzFixture();
 
-    // Grant the Manager role sops:view:company and sops:manage:user
     await f.setRoleCapabilities(f.companyA, "Manager", [
       ...defaultRoleCapabilities.Manager,
       "sops:view:company",
       "sops:manage:user",
     ]);
 
-    // Manager can target employee1M (within manager scope)
     const validUserSopId = await f.asUser("managerA").mutation(api.sops.create, {
       companyId: f.companyA,
       title: "Employee 1 SOP",
@@ -329,7 +290,6 @@ describe("SOP authorization hardening", () => {
     });
     expect(validUserSopId).toBeDefined();
 
-    // Manager CANNOT target employee2M (outside manager scope), even with sops:view:company
     await expect(
       f.asUser("managerA").mutation(api.sops.create, {
         companyId: f.companyA,
@@ -342,7 +302,6 @@ describe("SOP authorization hardening", () => {
       })
     ).rejects.toThrow("You can only target users in your managed scope.");
 
-    // Manager role with sops:manage:company bypass CAN target any user
     await f.setRoleCapabilities(f.companyA, "Manager", [
       ...defaultRoleCapabilities.Manager,
       "sops:view:company",
@@ -421,7 +380,6 @@ describe("SOP authorization hardening", () => {
     expect(byId.has(dept2Sop)).toBe(false);
     expect(byId.has(employee2Sop)).toBe(false);
 
-    // The manager has no branch, department, or user assignment of their own.
     expect(byId.get(companySop)).toMatchObject({ matchesMyView: true, filterBranchIds: [] });
     expect(byId.get(branch1Sop)).toMatchObject({ matchesMyView: false, filterBranchIds: [f.branchA1] });
     expect(byId.get(dept1Sop)).toMatchObject({ matchesMyView: false, filterBranchIds: [f.branchA1] });
@@ -435,7 +393,6 @@ describe("SOP authorization hardening", () => {
     expect(employeeById.get(companySop)).toMatchObject({ matchesMyView: true, filterBranchIds: [] });
     expect(employeeById.get(branch1Sop)).toMatchObject({ matchesMyView: true, filterBranchIds: [f.branchA1] });
     expect(employeeById.get(dept1Sop)).toMatchObject({ matchesMyView: true, filterBranchIds: [f.branchA1] });
-    // List rows intentionally omit full content; the detail query owns it.
     expect(employeeById.get(companySop)).not.toHaveProperty("content");
   });
 

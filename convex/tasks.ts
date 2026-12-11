@@ -1,12 +1,12 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentJdCycle, defaultTimeZone, nextJdCycleStart, type JdRecurrence } from "./taskCycles";
 import { effectiveCurrentJdCycle, elapsedJdOccurrences, loadWorkCalendar, occurrenceDeadline, type WorkCalendar } from "./workCalendar";
-import { activeCompanyMembershipIds, assertCanAssign, assertCanChangeTaskConfirmer, assertCanDeleteTask, assertCanUpdateTask, canViewTask, getManagedMembershipIds, hasAllManagedMemberships, hasAnyManagedMembership, canConfirmTasks, managerMembershipIdsOf, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireMembership, roleNameCapabilities, scanManagedMembershipIds, scopedMembershipIds } from "./permissions";
+import { activeCompanyMembershipIds, assertCanAssign, assertCanChangeTaskConfirmer, assertCanDeleteTask, assertCanUpdateTask, canViewTask, getManagedMembershipIds, hasAllManagedMemberships, hasAnyManagedMembership, canConfirmTasks, managerMembershipIdsOf, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireCompanyAccess, roleNameCapabilities, scanManagedMembershipIds, scopedMembershipIds } from "./permissions";
 import { defaultRoleNames, type Capability } from "../src/lib/permissions";
 import { nonEmpty } from "./validation";
 import {
@@ -44,11 +44,6 @@ type TaskKind = "jd" | "one_time";
 type Ctx = QueryCtx | MutationCtx;
 export type TaskVisibilityAuth = {
   caps: Set<Capability>;
-  /**
-   * Lazily resolved managed scope, shared by every check in this invocation.
-   * `complete` is true only when the bounded scope read was not truncated, so
-   * a complete set can answer membership checks without per-target fallbacks.
-   */
   getManagedScope: () => Promise<{ ids: Set<Id<"companyMemberships">>; complete: boolean }>;
 };
 
@@ -58,13 +53,11 @@ const statusValidator = v.union(v.literal("due"), v.literal("in_progress"), v.li
 const jdFrequencyFilterValidator = v.union(v.literal("all"), v.literal("daily"), v.literal("every_other_day"), v.literal("weekly"), v.literal("semimonthly"), v.literal("monthly"), v.literal("quarterly"), v.literal("semiannually"), v.literal("annually"));
 const TASK_LIST_ORDER_LIMIT = 2_000;
 const TASK_LIST_ORDER_MAX_SERIALIZED_BYTES = 128 * 1024;
-const TASK_LIST_ORDER_KEY_MAX_LENGTH = 512;
 const ASSIGNABLE_USER_INITIAL_LIMIT = DEFAULT_QUERY_LIMIT;
 const ASSIGNABLE_USER_SEARCH_MIN_LENGTH = 3;
 const ASSIGNABLE_USER_SEARCH_SCAN_LIMIT = 1_000;
 const ASSIGNABLE_USER_SEARCH_RESULT_LIMIT = 50;
 const ASSIGNABLE_USER_SEARCH_USER_BATCH_SIZE = 50;
-const taskListOrderKeyPattern = /^(?:0|-[1-9]\d*|[1-9]\d*)\/[1-9]\d*$/;
 function statusLabel(status: TaskStatus | "overdue") { return status === "due" ? "Pending" : status === "in_progress" ? "In Progress" : status === "completed" ? "Completed" : status === "awaiting_confirmation" ? "Awaiting confirmation" : "Overdue"; }
 function cleanOptionalText(value?: string) { const text = value?.trim(); return text ? text : undefined; }
 function cleanOptionalQuantity(value?: number) { return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined; }
@@ -84,8 +77,6 @@ async function enrich(ctx: Ctx, ids: Id<"companyMemberships">[]) {
 }
 
 async function taskVisibilityAuth(ctx: Ctx, companyId: Id<"companies">, membership: Doc<"companyMemberships">, precomputedCaps?: Set<Capability>): Promise<TaskVisibilityAuth> {
-  // Callers that already resolved access through requireMembership /
-  // requireCapability pass the same set instead of re-reading the role doc.
   const caps = precomputedCaps ?? (await membershipCapabilities(ctx, membership));
   let scope: Promise<{ ids: Set<Id<"companyMemberships">>; complete: boolean }> | undefined;
   return {
@@ -99,8 +90,6 @@ async function taskVisibilityAuth(ctx: Ctx, companyId: Id<"companies">, membersh
 }
 
 async function visible(ctx: Ctx, companyId: Id<"companies">, membership: Doc<"companyMemberships">, task: Pick<Doc<"jdTasks"> | Doc<"oneTimeTasks">, "assigneeMembershipIds" | "createdByMembershipId" | "confirmerMembershipId">, kind: TaskKind, auth?: TaskVisibilityAuth) {
-  // The designated confirmer may see the task they must act on even when it
-  // sits outside their normal view scope.
   if (task.confirmerMembershipId === membership._id) {
     const caps = auth?.caps ?? (await membershipCapabilities(ctx, membership));
     if (caps.has("tasks:confirm")) return true;
@@ -115,7 +104,6 @@ async function visible(ctx: Ctx, companyId: Id<"companies">, membership: Doc<"co
   if (caps.has(`${prefix}:view:managed` as Capability)) {
     const scope = await auth.getManagedScope();
     if (targets.some((id) => scope.ids.has(id))) return true;
-    // A truncated scope is not authoritative, so fall back to per-target checks.
     if (!scope.complete && await hasAnyManagedMembership(ctx, companyId, membership._id, targets, scope.ids)) return true;
   }
   if (caps.has(`${prefix}:view:self` as Capability)) {
@@ -124,7 +112,6 @@ async function visible(ctx: Ctx, companyId: Id<"companies">, membership: Doc<"co
   return false;
 }
 
-/** Assignees the viewer may see: all active members for company-wide viewers, otherwise the shared managed scope. */
 async function displayScopedMembershipIds(ctx: Ctx, companyId: Id<"companies">, auth: TaskVisibilityAuth, anyCapability: Capability) {
   if (auth.caps.has(anyCapability)) return await activeCompanyMembershipIds(ctx, companyId);
   return (await auth.getManagedScope()).ids;
@@ -142,16 +129,8 @@ function requireTaskAssignee(assignees: Id<"companyMemberships">[]) {
   if (new Set(assignees).size !== assignees.length) throw new ConvexError("Duplicate assignees are not allowed.");
 }
 
-// A confirmation request is per task (one-time) or per cycle (JD); pending
-// lists and per-task resolution stay bounded so a long history cannot make an
-// edit or a status change unbounded.
 const CONFIRMATION_REQUEST_LIMIT = 100;
 
-/**
- * The pending request for a JD cycle on the given grid. A request stamped with
- * another recurrence belongs to a superseded grid and is never "pending" for
- * the current one.
- */
 async function pendingConfirmationRequest(ctx: Ctx, taskType: TaskKind, taskId: string, cycleStart?: number, recurrence?: JdRecurrence) {
   if (taskType === "jd") {
     const request = ctx.db.query("taskConfirmationRequests").withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", taskType).eq("taskId", taskId).eq("cycleStart", cycleStart!));
@@ -168,11 +147,6 @@ export async function assertConfirmerInCompany(ctx: Ctx, companyId: Id<"companie
   if (!(await membershipCapabilities(ctx, confirmer)).has("tasks:confirm")) throw new ConvexError("The selected confirmer cannot confirm task completion.");
 }
 
-/**
- * Applies the Confirm effect a request represents, in the caller's
- * transaction. Authorization is the caller's job: the confirm mutation checks
- * designation, and the confirmer's own completion path checks capability.
- */
 async function resolveConfirmationRequest(ctx: MutationCtx, request: Doc<"taskConfirmationRequests">, actorMembershipId: Id<"companyMemberships">, now: number) {
   if (request.taskType === "jd") {
     const taskId = ctx.db.normalizeId("jdTasks", request.taskId);
@@ -182,9 +156,6 @@ async function resolveConfirmationRequest(ctx: MutationCtx, request: Doc<"taskCo
       return;
     }
     const cycleStart = request.cycleStart;
-    // A request submitted on an earlier grid shares no cycle identity with the
-    // current one even when their starts coincide. Its confirmation is history:
-    // record the work retired and never touch the current grid's status.
     const retired = request.recurrence !== task.recurrence;
     if (!(await currentJdCompletion(ctx, taskId, cycleStart))) {
       await ctx.db.insert("jdTaskCompletions", {
@@ -219,11 +190,6 @@ async function resolveConfirmationRequest(ctx: MutationCtx, request: Doc<"taskCo
   await ctx.db.delete(request._id);
 }
 
-/**
- * Applies an edit that changes the task's confirmer: pending requests follow
- * the new confirmer. Turning confirmation off is refused while anything is
- * still pending, so no submission is silently approved by the edit.
- */
 export async function applyConfirmerChange(
   ctx: MutationCtx,
   args: {
@@ -243,15 +209,11 @@ export async function applyConfirmerChange(
   for (const request of batch) {
     if (request.confirmerMembershipId !== args.nextConfirmer) await ctx.db.patch(request._id, { confirmerMembershipId: args.nextConfirmer });
   }
-  // A long-running JD task can hold more pending cycles than one transaction
-  // should write; the continuation finishes the re-point from the task's
-  // current confirmer, so a later edit still wins.
   if (batch.length === CONFIRMATION_REQUEST_LIMIT) {
     await ctx.scheduler.runAfter(0, internal.tasks.repointConfirmationRequests, { taskType: args.taskType, taskId: args.taskId });
   }
 }
 
-/** Idempotent continuation of a confirmer re-point across every pending request batch. */
 export const repointConfirmationRequests = internalMutation({
   args: {
     taskType: v.union(v.literal("jd"), v.literal("one_time")),
@@ -262,7 +224,6 @@ export const repointConfirmationRequests = internalMutation({
     const normalized = args.taskType === "jd" ? ctx.db.normalizeId("jdTasks", args.taskId) : ctx.db.normalizeId("oneTimeTasks", args.taskId);
     const task = normalized ? await ctx.db.get(normalized) : null;
     const confirmer = task?.confirmerMembershipId;
-    // The task may have been deleted or confirmation turned off since the edit.
     if (confirmer === undefined) return null;
     const page = await ctx.db.query("taskConfirmationRequests")
       .withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", args.taskType).eq("taskId", args.taskId))
@@ -281,7 +242,6 @@ function updateAuthTargets(task: Pick<Doc<"jdTasks"> | Doc<"oneTimeTasks">, "ass
   return task.assigneeMembershipIds.length === 0 ? [task.createdByMembershipId] : task.assigneeMembershipIds;
 }
 
-/** A confirmer change needs update authority beyond the self scope. */
 async function assertConfirmerChangeAllowed(
   ctx: Ctx,
   companyId: Id<"companies">,
@@ -309,14 +269,11 @@ async function canUpdateTask(
   if (caps.has(`${prefix}:update:any` as any)) return true;
   if (caps.has(`${prefix}:update:managed` as any)) {
     const scope = auth ? await auth.getManagedScope() : { ids: await getManagedMembershipIds(ctx, companyId, membership._id), complete: false };
-    // A complete scope is authoritative; otherwise fall back to per-target checks.
     if (scope.complete ? targets.every((id) => scope.ids.has(id)) : await hasAllManagedMemberships(ctx, companyId, membership._id, targets, scope.ids)) return true;
   }
   return Boolean(caps.has(`${prefix}:update:self` as any) && targets.includes(membership._id));
 }
 
-// Status moves with the assignee, not the permission system: anyone assigned
-// can always change it. Everyone else needs normal task update access.
 async function assertCanUpdateTaskStatus(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -348,14 +305,10 @@ async function canDeleteTask(
   return Boolean(caps.has(`${prefix}:delete:self` as any) && targets.includes(membership._id));
 }
 
-
-/** Lifecycle grants never widen a manager's assignment scope. */
 export async function canManageJdLifecycle(ctx: Ctx, companyId: Id<"companies">, membership: Doc<"companyMemberships">, task: Doc<"jdTasks">, auth: TaskVisibilityAuth, paused: boolean) {
   if (!auth.caps.has(paused ? "tasks:jd:pause" : "tasks:jd:resume")) return false;
   if (membership.role !== "Manager" && auth.caps.has("tasks:jd:view:any")) return true;
   const targets = updateAuthTargets(task);
-  // Self-only grants cover assigned shared work. Managers must still own
-  // every target in the selection, even when they are also an assignee.
   if (membership.role !== "Manager" && !auth.caps.has("tasks:jd:view:managed") && auth.caps.has("tasks:jd:view:self") && targets.includes(membership._id)) return true;
   const scope = await auth.getManagedScope();
   return scope.complete ? targets.every((id) => scope.ids.has(id)) : await hasAllManagedMemberships(ctx, companyId, membership._id, targets, scope.ids);
@@ -370,8 +323,6 @@ async function currentJdCompletion(ctx: Ctx, taskId: Id<"jdTasks">, cycleStart: 
   return await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId).eq("cycleStart", cycleStart)).filter((q) => q.eq(q.field("retiredAt"), undefined)).unique();
 }
 
-// A previous grid can share the new cycle's start. Retire its ledger rows
-// from current state while retaining the original work and deadlines as history.
 export async function retireJdHistoryAtCycle(ctx: MutationCtx, taskId: Id<"jdTasks">, cycleStart: number, now = Date.now()) {
   const [done, missed] = await Promise.all([currentJdCompletion(ctx, taskId, cycleStart), currentJdCycleRecord(ctx, taskId, cycleStart)]);
   if (done) await ctx.db.patch(done._id, { retiredAt: now });
@@ -388,10 +339,6 @@ export async function recordMissedJdCycles(ctx: MutationCtx, task: Doc<"jdTasks"
   const zone = timeZone ?? await companyTimeZone(ctx, task.companyId);
   const cal = calendar ?? await loadWorkCalendar(ctx, task.companyId);
   const { occurrences, nextActiveAt } = elapsedJdOccurrences(cal, task.recurrence, task.cycleStartedAt, now, 200, zone);
-  // The per-cycle lookups run in parallel instead of two sequential index
-  // lookups per elapsed cycle. Keeping each lookup bounded to its own cycle
-  // start means retired rows left at other starts by older, denser grids are
-  // never scanned.
   const [doneDocs, recordDocs, pendingDocs] = await Promise.all([
     Promise.all(occurrences.map((cycle) => currentJdCompletion(ctx, task._id, cycle.start))),
     Promise.all(occurrences.map((cycle) => currentJdCycleRecord(ctx, task._id, cycle.start))),
@@ -400,28 +347,17 @@ export async function recordMissedJdCycles(ctx: MutationCtx, task: Doc<"jdTasks"
   for (let i = 0; i < occurrences.length; i++) {
     const cycle = occurrences[i];
     const done = doneDocs[i];
-    // Legacy tasks predate jdTaskCompletions; their only completed-cycle signal
-    // is the status pair stamped when the cycle was current.
     const markedDone = task.status === "completed" && task.statusCycleStart === cycle.start;
     const recorded = recordDocs[i];
     if (done) continue;
-    // A submitted cycle waiting on its confirmer is neither done nor missed.
     if (pendingDocs[i]) continue;
     if (markedDone) {
-      // Persist the stamped completion before cycleStartedAt advances past the
-      // cycle, or the dashboard loses it once the stamp moves on. A missed
-      // record for the same cycle is wrong history, so remove it rather than
-      // leave a completed cycle listed as missed.
       if (recorded) await ctx.db.delete(recorded._id);
       await ctx.db.insert("jdTaskCompletions", { companyId: task.companyId, jdTaskId: task._id, cycleStart: cycle.start, cycleEnd: cycle.deadline, completedAt: cycle.end });
     } else if (!recorded) {
-      // cycleEnd stores the effective deadline: for week-and-longer cycles a
-      // non-working due date was already shifted to the next working day.
       await ctx.db.insert("jdTaskCycleRecords", { companyId: task.companyId, jdTaskId: task._id, cycleStart: cycle.start, cycleEnd: cycle.deadline, status: "missed", recordedAt: now });
     }
   }
-  // The floor also advances past skipped occurrences (non-working days on
-  // daily/alternate schedules), so the cron never re-walks them.
   if (nextActiveAt !== task.cycleStartedAt) {
     await ctx.db.patch(task._id, { cycleStartedAt: nextActiveAt });
     task.cycleStartedAt = nextActiveAt;
@@ -429,11 +365,6 @@ export async function recordMissedJdCycles(ctx: MutationCtx, task: Doc<"jdTasks"
   return { occurrences, nextActiveAt };
 }
 
-/**
- * Converts the legacy {status, statusCycleStart} completion stamp into a real
- * completion row before the stamp is overwritten, so deferred catch-up cannot
- * record the stamped cycle as missed. Bounded to one stamped cycle.
- */
 export async function preserveJdCompletionStamp(ctx: MutationCtx, task: Doc<"jdTasks">, currentCycleStart: number, timeZone: string, calendar?: WorkCalendar) {
   if (task.status !== "completed" || task.statusCycleStart === undefined || task.statusCycleStart >= currentCycleStart) return;
   const stampedStart = task.statusCycleStart;
@@ -448,20 +379,8 @@ export async function preserveJdCompletionStamp(ctx: MutationCtx, task: Doc<"jdT
   await ctx.db.insert("jdTaskCompletions", { companyId: task.companyId, jdTaskId: task._id, cycleStart: stampedStart, cycleEnd: occurrenceDeadline(cal, task.recurrence, stampedEnd, timeZone) ?? stampedEnd, completedAt: stampedEnd });
 }
 
-/**
- * Runs full missed-cycle catch-up off the interactive path. Cheap to call: it
- * only schedules work when cycles actually elapsed since cycleStartedAt. When
- * the caller is about to replace the task's recurrence, pass the old schedule
- * as `schedule` so the deferred run reconstructs the old grid — by the time it
- * executes, the task document already carries the new recurrence.
- */
 function scheduleMissedJdCycleCatchUp(ctx: MutationCtx, task: Doc<"jdTasks">, currentCycleStart: number, schedule?: { recurrence: JdRecurrence; cycleStartedAt: number }, timeZone?: string) {
   if (task.pausedAt !== undefined) return;
-  // The snapshot path re-walks the old grid from the cycle containing the
-  // floor: anything between it and that grid's current cycle — elapsed or
-  // still pending on a shifted deadline — needs the check. `through` pins the
-  // walk's bound at the change instant so delayed runs never evaluate cycles
-  // the old schedule never covered.
   const needsCatchUp = schedule
     ? currentJdCycle(schedule.recurrence, task.cycleStartedAt, timeZone).start < currentJdCycle(schedule.recurrence, Date.now(), timeZone).start
     : task.cycleStartedAt < currentCycleStart;
@@ -482,7 +401,6 @@ async function jdState(ctx: Ctx, task: Doc<"jdTasks">, now = Date.now(), timeZon
   return { status: statusLabel(status), rawStatus: status, isOverdue: false, currentCycleStart: c.start, currentCycleEnd: c.end, dueAt };
 }
 
-// Overdue is an overlay; keep the stored manual status when a deadline changes.
 export function reconcileOneTimeOverdue(task: Doc<"oneTimeTasks">, now = Date.now()) {
   if (task.status !== "completed" && task.status !== "awaiting_confirmation" && task.dueDate !== undefined && task.dueDate < now) {
     task.overdueAt ??= now;
@@ -492,8 +410,6 @@ export function reconcileOneTimeOverdue(task: Doc<"oneTimeTasks">, now = Date.no
 }
 
 function oneState(task: Doc<"oneTimeTasks">) {
-  // Submitted work waiting on its confirmer is not overdue; a sticky overdueAt
-  // still wins, exactly as it does for completed tasks.
   const isOverdue = Boolean(task.overdueAt) || Boolean(task.dueDate && task.status !== "completed" && task.status !== "awaiting_confirmation" && task.dueDate < Date.now());
   const status: TaskStatus | "overdue" = isOverdue ? "overdue" : task.status;
   return { status: statusLabel(status), rawStatus: status, isOverdue, dueAt: task.dueDate ?? null };
@@ -534,7 +450,6 @@ async function enrichedOneTime(ctx: Ctx, task: Doc<"oneTimeTasks">, canUpdate?: 
   };
 }
 
-/** Detail payloads carry the confirmer as an enriched member so the client never resolves it itself. */
 async function withConfirmer<T extends { confirmerMembershipId?: Id<"companyMemberships"> }>(ctx: Ctx, task: T) {
   const confirmer = task.confirmerMembershipId === undefined ? null : (await enrich(ctx, [task.confirmerMembershipId]))[0] ?? null;
   return { ...task, confirmer };
@@ -663,12 +578,6 @@ function assertTaskListOrderInput(orderedIds: string[]) {
   }
 }
 
-function assertTaskListOrderKey(orderKey: string) {
-  if (orderKey.length > TASK_LIST_ORDER_KEY_MAX_LENGTH || !taskListOrderKeyPattern.test(orderKey)) {
-    throw new ConvexError("Task list order position is invalid.");
-  }
-}
-
 async function validateTaskListOrder(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -721,65 +630,6 @@ async function validateTaskListOrder(
   return normalized;
 }
 
-async function applyTaskListOrderKeyUpdates(
-  ctx: MutationCtx,
-  companyId: Id<"companies">,
-  membership: Doc<"companyMemberships">,
-  taskType: TaskKind,
-  orderKeyUpdates: { taskId: string; orderKey: string }[],
-  now: number,
-  caps?: Set<Capability>,
-) {
-  const tasks = taskType === "jd"
-    ? await validateTaskListOrder(ctx, companyId, membership, "jd", orderKeyUpdates.map(({ taskId }) => taskId), caps)
-    : await validateTaskListOrder(ctx, companyId, membership, "one_time", orderKeyUpdates.map(({ taskId }) => taskId), caps);
-  const taskIds = tasks.map((task) => task._id);
-  const entries = await ctx.db
-    .query("taskListOrderEntries")
-    .withIndex("by_companyId_and_membershipId_and_taskType_and_taskId", (q) =>
-      q.eq("companyId", companyId).eq("membershipId", membership._id).eq("taskType", taskType),
-    )
-    .take(TASK_LIST_ORDER_LIMIT + 1);
-  const entryByTaskId = new Map(entries.map((entry) => [entry.taskId, entry]));
-  const missingEntryCount = taskIds.filter((taskId) => !entryByTaskId.has(taskId)).length;
-  if (entries.length + missingEntryCount > TASK_LIST_ORDER_LIMIT) {
-    throw new ConvexError("Task list order is too large to save.");
-  }
-
-  // This only supports older clients, but a full legacy rebalance can contain 2,000 writes.
-  for (let start = 0; start < taskIds.length; start += 100) {
-    const writes: Promise<unknown>[] = [];
-    for (let index = start; index < Math.min(start + 100, taskIds.length); index += 1) {
-      const taskId = taskIds[index];
-      const { orderKey } = orderKeyUpdates[index];
-      const entry = entryByTaskId.get(taskId);
-      if (entry) {
-        writes.push(ctx.db.patch(entry._id, { orderKey, updatedAt: now }));
-      } else if (taskType === "jd") {
-        writes.push(ctx.db.insert("taskListOrderEntries", {
-          companyId,
-          membershipId: membership._id,
-          taskType: "jd",
-          taskId: taskId as Id<"jdTasks">,
-          orderKey,
-          updatedAt: now,
-        }));
-      } else {
-        writes.push(ctx.db.insert("taskListOrderEntries", {
-          companyId,
-          membershipId: membership._id,
-          taskType: "one_time",
-          taskId: taskId as Id<"oneTimeTasks">,
-          orderKey,
-          updatedAt: now,
-        }));
-      }
-    }
-    await Promise.all(writes);
-  }
-}
-
-/** Loads every custom-order entry for the list in one indexed read instead of one lookup per row. */
 async function taskListOrderKeyMap(ctx: Ctx, companyId: Id<"companies">, membershipId: Id<"companyMemberships">, taskType: TaskKind) {
   const entries = await ctx.db
     .query("taskListOrderEntries")
@@ -794,7 +644,7 @@ export const listJdRows = query({
   args: { companyId: v.id("companies"), search: v.optional(v.string()), frequency: v.optional(jdFrequencyFilterValidator), paused: v.optional(v.boolean()), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(v.any()),
   handler: async (ctx, args) => {
-    const { membership, company, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, company, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const [scoped, preference] = await Promise.all([
       displayScopedMembershipIds(ctx, args.companyId, auth, "tasks:jd:view:any"),
@@ -807,8 +657,6 @@ export const listJdRows = query({
     const visibleFlags = await Promise.all(candidates.map((task) => visible(ctx, args.companyId, membership, task, "jd", auth)));
     const visibleTasks = candidates.filter((_, index) => visibleFlags[index]);
 
-    // Enrich the whole page at once: unique assignees are fetched in a single
-    // batched pass and per-row state reads run concurrently instead of serially.
     const now = Date.now();
     const timeZone = company.timeZone ?? defaultTimeZone;
     const calendar = await loadWorkCalendar(ctx, args.companyId);
@@ -844,8 +692,6 @@ export const exportRows = query({
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const scoped = await displayScopedMembershipIds(ctx, args.companyId, auth, args.kind === "jd" ? "tasks:jd:view:any" : "tasks:one_time:view:any");
     if (args.kind === "jd") {
-      // Exports always include inactive tasks: the sheet declares their state
-      // via isActive rather than dropping them like the on-screen list does.
       const page = await ctx.db.query("jdTasks").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("asc").paginate(args.paginationOpts);
       const visibleFlags = await Promise.all(page.page.map((task) => visible(ctx, args.companyId, membership, task, "jd", auth)));
       const visibleTasks = page.page.filter((_, index) => visibleFlags[index]);
@@ -872,7 +718,7 @@ export const listOneTimeRows = query({
   args: { companyId: v.id("companies"), search: v.optional(v.string()), priority: v.optional(v.union(v.literal("all"), priorityValidator)), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(v.any()),
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const [scoped, preference] = await Promise.all([
       displayScopedMembershipIds(ctx, args.companyId, auth, "tasks:one_time:view:any"),
@@ -904,8 +750,6 @@ export const listOneTimeRows = query({
     return { ...page, page: rows };
   },
 });
-
-// Palette search reads only indexed title matches or a reference-code range.
 
 async function searchTasksOfKind(
   ctx: QueryCtx,
@@ -946,14 +790,12 @@ async function searchTasksOfKind(
   });
 }
 
-// Each kind searches its own table, so each gets its own query export; the
-// palette fires both plus api.sops.search.
 const paletteSearchArgs = { companyId: v.id("companies"), query: v.string() };
 
 async function paletteSearch(ctx: QueryCtx, args: { companyId: Id<"companies">; query: string }, kind: TaskKind) {
   const needle = args.query.trim();
   if (!paletteSearchInput(needle)) return { tasks: [], truncated: false };
-  const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
   const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
   const capabilityPrefix = kind === "jd" ? "tasks:jd" : "tasks:one_time";
   if (!["any", "managed", "self"].some((scope) => auth.caps.has(`${capabilityPrefix}:view:${scope}` as Capability))) {
@@ -984,12 +826,11 @@ export const searchOneTime = query({
   handler: async (ctx, args) => await paletteSearch(ctx, args, "one_time"),
 });
 
-// A mutation supplies fresh, uncached server time without changing any data.
 export const getServerTime = mutation({
   args: { companyId: v.id("companies") },
   returns: v.number(),
   handler: async (ctx, args) => {
-    await requireMembership(ctx, args.companyId);
+    await requireCompanyAccess(ctx, args.companyId);
     return Date.now();
   },
 });
@@ -1001,7 +842,7 @@ export const getListPreference = query({
   },
   returns: taskListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
     return taskListPreferenceResult(args.taskType, preference);
   },
@@ -1013,7 +854,7 @@ export const getCustomView = query({
   args: { companyId: v.id("companies"), taskType: taskListTaskTypeValidator },
   returns: customViewResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     const view = await ctx.db.query("taskCustomViews")
       .withIndex("by_companyId_and_membershipId_and_taskType", (q) => q.eq("companyId", args.companyId).eq("membershipId", membership._id).eq("taskType", args.taskType))
       .unique();
@@ -1025,7 +866,7 @@ export const saveCustomView = mutation({
   args: { companyId: v.id("companies"), taskType: taskListTaskTypeValidator, orderedIds: v.array(v.string()), expectedRevision: v.number() },
   returns: customViewResultValidator,
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     assertTaskListOrderInput(args.orderedIds);
     const view = await ctx.db.query("taskCustomViews")
       .withIndex("by_companyId_and_membershipId_and_taskType", (q) => q.eq("companyId", args.companyId).eq("membershipId", membership._id).eq("taskType", args.taskType))
@@ -1036,7 +877,6 @@ export const saveCustomView = mutation({
     const tasks = args.taskType === "jd"
       ? await validateTaskListOrder(ctx, args.companyId, membership, "jd", args.orderedIds, capabilities)
       : await validateTaskListOrder(ctx, args.companyId, membership, "one_time", args.orderedIds, capabilities);
-    // Visible managed tasks are not necessarily the caller's own tasks.
     for (const task of tasks) {
       if (!task.assigneeMembershipIds.includes(membership._id)) throw new ConvexError("Task not found.");
     }
@@ -1057,7 +897,7 @@ export const setListSort = mutation({
   },
   returns: taskListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     assertTaskListSort(args.taskType, args.sort);
     const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
     assertExpectedPreferenceRevision(preference, args.expectedRevision);
@@ -1103,7 +943,7 @@ export const saveListOrder = mutation({
   },
   returns: taskListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     assertTaskListOrderInput(args.orderedIds);
     const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
     assertExpectedPreferenceRevision(preference, args.expectedRevision);
@@ -1158,7 +998,6 @@ export const saveListOrder = mutation({
   },
 });
 
-// Converted preferences no longer read these entries. Keep legacy preferences intact.
 export const cleanupLegacyListOrder = internalMutation({
   args: { preferenceId: v.id("taskListPreferences") },
   returns: v.null(),
@@ -1179,96 +1018,10 @@ export const cleanupLegacyListOrder = internalMutation({
   },
 });
 
-export const moveListOrderTask = mutation({
-  args: {
-    companyId: v.id("companies"),
-    taskType: taskListTaskTypeValidator,
-    taskId: v.string(),
-    orderKey: v.string(),
-    rebalancedOrderKeys: v.optional(v.array(v.object({ taskId: v.string(), orderKey: v.string() }))),
-    expectedRevision: v.number(),
-  },
-  returns: taskListPreferenceResultValidator,
-  handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
-    const orderKeyUpdates = args.rebalancedOrderKeys ?? [{ taskId: args.taskId, orderKey: args.orderKey }];
-    assertTaskListOrderInput(orderKeyUpdates.map(({ taskId }) => taskId));
-    for (const { orderKey } of orderKeyUpdates) assertTaskListOrderKey(orderKey);
-    if (!orderKeyUpdates.some(({ taskId, orderKey }) => taskId === args.taskId && orderKey === args.orderKey)) {
-      throw new ConvexError("Task list order position is invalid.");
-    }
-    const preference = await getTaskListPreference(ctx, args.companyId, membership._id, args.taskType);
-    if (preference?.orderFormat === "vector") {
-      throw new ConvexError("Task ordering has been upgraded. Reload this page before reordering.");
-    }
-    assertExpectedPreferenceRevision(preference, args.expectedRevision);
-    const now = Date.now();
-    const revision = args.expectedRevision + 1;
-    let preferenceId: Id<"taskListPreferences">;
-
-    await applyTaskListOrderKeyUpdates(ctx, args.companyId, membership, args.taskType, orderKeyUpdates, now, capabilities);
-    if (args.taskType === "jd") {
-      if (preference) {
-        await ctx.db.patch(preference._id, { sort: { mode: "custom" }, revision, updatedAt: now });
-        preferenceId = preference._id;
-      } else {
-        preferenceId = await ctx.db.insert("taskListPreferences", {
-          companyId: args.companyId,
-          membershipId: membership._id,
-          taskType: "jd",
-          sort: { mode: "custom" },
-          revision,
-          updatedAt: now,
-        });
-      }
-    } else {
-      if (preference) {
-        await ctx.db.patch(preference._id, { sort: { mode: "custom" }, revision, updatedAt: now });
-        preferenceId = preference._id;
-      } else {
-        preferenceId = await ctx.db.insert("taskListPreferences", {
-          companyId: args.companyId,
-          membershipId: membership._id,
-          taskType: "one_time",
-          sort: { mode: "custom" },
-          revision,
-          updatedAt: now,
-        });
-      }
-    }
-
-    const saved = await ctx.db.get(preferenceId);
-    if (!saved) throw new ConvexError("Task list preference was not saved.");
-    return taskListPreferenceResult(args.taskType, saved);
-  },
-});
-
-export const personalFilterOptions = query({
-  args: { companyId: v.id("companies"), kind: v.union(v.literal("jd"), v.literal("one_time")) },
-  handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
-    if (args.kind === "jd") {
-      const tasks = await ctx.db.query("jdTasks").withIndex("by_companyId_and_pausedAt", (q) => q.eq("companyId", args.companyId).eq("pausedAt", undefined)).take(500);
-      const values = new Set<string>();
-      for (const t of tasks) {
-        if (t.pausedAt === undefined && t.assigneeMembershipIds.includes(membership._id)) values.add(t.recurrence);
-      }
-      return { values: Array.from(values) };
-    } else {
-      const tasks = await ctx.db.query("oneTimeTasks").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).take(500);
-      const values = new Set<string>();
-      for (const t of tasks) {
-        if (t.assigneeMembershipIds.includes(membership._id)) values.add(t.priority);
-      }
-      return { values: Array.from(values) };
-    }
-  },
-});
-
 export const getJd = query({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks") },
   handler: async (ctx, args) => {
-    const { membership, company, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, company, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "jd", auth))) throw new ConvexError("Task not found.");
@@ -1303,7 +1056,7 @@ export const createJd = mutation({
 export const updateJd = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), time: v.optional(v.string()), quantity: v.optional(v.number()), recurrence: recurrenceValidator, evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())), assigneeMembershipIds: v.array(v.id("companyMemberships")) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "jd", capabilities);
@@ -1312,8 +1065,6 @@ export const updateJd = mutation({
     const confirmer = args.confirmerMembershipId === undefined ? task.confirmerMembershipId : args.confirmerMembershipId ?? undefined;
     if (confirmer !== task.confirmerMembershipId) {
       await assertConfirmerChangeAllowed(ctx, args.companyId, membership, task, "jd", capabilities, confirmer);
-      // Only a newly chosen confirmer is validated, so a confirmer who later
-      // lost the capability never blocks unrelated edits to the task.
       if (confirmer !== undefined) await assertConfirmerInCompany(ctx, args.companyId, confirmer);
     }
     const assigneesChanged = task.assigneeMembershipIds.length !== args.assigneeMembershipIds.length || args.assigneeMembershipIds.some((id) => !task.assigneeMembershipIds.includes(id));
@@ -1321,8 +1072,6 @@ export const updateJd = mutation({
     const now = Date.now();
     const timeZone = await companyTimeZone(ctx, args.companyId);
     const calendar = await loadWorkCalendar(ctx, args.companyId);
-    // The stamp and cycleStartedAt live on the old recurrence's grid, so the
-    // preservation/catch-up checks must use the old recurrence's current cycle.
     const oldCycleStart = effectiveCurrentJdCycle(calendar, task.recurrence, now, timeZone).start;
     await preserveJdCompletionStamp(ctx, task, oldCycleStart, timeZone, calendar);
     await scheduleMissedJdCycleCatchUp(ctx, task, oldCycleStart, args.recurrence !== task.recurrence ? { recurrence: task.recurrence, cycleStartedAt: task.cycleStartedAt } : undefined, timeZone);
@@ -1368,7 +1117,7 @@ export const updateJdText = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), title: v.optional(v.string()), description: v.optional(v.string()), notes: v.optional(v.string()) },
   handler: async (ctx, args) => {
     if (args.title === undefined && args.description === undefined && args.notes === undefined) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "jd", capabilities);
@@ -1407,15 +1156,13 @@ export const updateJdFields = mutation({
   handler: async (ctx, args) => {
     const hasUpdate = args.title !== undefined || args.description !== undefined || args.notes !== undefined || args.time !== undefined || args.quantity !== undefined || args.recurrence !== undefined || args.evidenceRequired !== undefined || args.confirmerMembershipId !== undefined || args.assigneeMembershipIds !== undefined;
     if (!hasUpdate) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "jd", capabilities);
     const confirmer = args.confirmerMembershipId === undefined ? task.confirmerMembershipId : args.confirmerMembershipId ?? undefined;
     if (confirmer !== task.confirmerMembershipId) {
       await assertConfirmerChangeAllowed(ctx, args.companyId, membership, task, "jd", capabilities, confirmer);
-      // Only a newly chosen confirmer is validated, so a confirmer who later
-      // lost the capability never blocks unrelated edits to the task.
       if (confirmer !== undefined) await assertConfirmerInCompany(ctx, args.companyId, confirmer);
     }
     if (args.assigneeMembershipIds !== undefined) {
@@ -1479,7 +1226,7 @@ export const updateJdFields = mutation({
 });
 
 async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"jdTasks">, status: ManualStatus, note?: string, evidence?: EvidenceInput) {
-  const { membership, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanUpdateTaskStatus(ctx, companyId, membership, task, "jd", capabilities);
@@ -1487,11 +1234,7 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
   const now = Date.now();
   const timeZone = await companyTimeZone(ctx, companyId);
   const calendar = await loadWorkCalendar(ctx, companyId);
-  // On a non-working day the "current" cycle is the next working occurrence,
-  // so a completion on an off day counts toward that occurrence.
   const cycle = effectiveCurrentJdCycle(calendar, task.recurrence, now, timeZone);
-  // Keep the click small: preserve the stamped cycle and schedule the full
-  // historical catch-up instead of reconstructing up to 200 cycles inline.
   await preserveJdCompletionStamp(ctx, task, cycle.start, timeZone, calendar);
   await scheduleMissedJdCycleCatchUp(ctx, task, cycle.start);
   const existing = await currentJdCompletion(ctx, taskId, cycle.start);
@@ -1500,10 +1243,6 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
   if (status === "completed") {
     const activeEvidence = await activeTaskEvidence(ctx, "jd", taskId, cycle.start);
     if (activeEvidence) {
-      // Two members can finish the same cycle from dialogs opened before
-      // either saved. A retry of the recorded submission is an idempotent
-      // no-op, but a different submission must not be reported as saved when
-      // nothing was recorded (its uploads are discarded by the client).
       if (evidence && !evidenceMatchesSubmission(activeEvidence, evidence)) {
         throw new ConvexError("This task was already completed with different evidence.");
       }
@@ -1511,20 +1250,14 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
       const validated = await validateEvidenceInput(ctx, { companyId, membershipId: membership._id, evidence, now });
       await storeTaskEvidence(ctx, { companyId, taskType: "jd", taskId, cycleStart: cycle.start, createdByMembershipId: membership._id, now, evidence: validated });
     } else if (task.evidenceRequired === true && !alreadyCompleted) {
-      // Reaffirming Completed is an idempotent no-op, so enabling the flag
-      // after the fact must not strand the task in an unchangeable state.
       throw new ConvexError("Evidence is required to complete this task.");
     }
     const confirmer = task.confirmerMembershipId;
     const isConfirmer = confirmer !== undefined && confirmer === membership._id;
-    // Losing tasks:confirm also loses the direct-completion bypass; submitting
-    // a request addressed to yourself would leave the task stuck forever.
     if (isConfirmer && !alreadyCompleted && !capabilities.has("tasks:confirm")) {
       throw new ConvexError("You can no longer confirm this task. Ask an admin to choose a new confirmer.");
     }
     if (confirmer !== undefined && !isConfirmer && !alreadyCompleted) {
-      // Someone other than the designated confirmer submitted: hold the
-      // cycle. A retry for the same cycle keeps the original submission time.
       if (!(await pendingConfirmationRequest(ctx, "jd", taskId, cycle.start, task.recurrence))) {
         await ctx.db.insert("taskConfirmationRequests", {
           companyId,
@@ -1547,24 +1280,18 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
     const pending = await pendingConfirmationRequest(ctx, "jd", taskId, cycle.start, task.recurrence);
     if (pending) {
       if (isConfirmer) {
-        // The confirmer completing the task in the ordinary flow approves the
-        // submission, keeping its original time and author.
         await resolveConfirmationRequest(ctx, pending, membership._id, now);
         return;
       }
-      // A task without a confirmer has no live submission to resolve.
       await ctx.db.delete(pending._id);
     }
     if (!existing) await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId: taskId, cycleStart: cycle.start, cycleEnd: occurrenceDeadline(calendar, task.recurrence, cycle.end, timeZone) ?? cycle.end, completedByMembershipId: membership._id, completedAt: now, note: cleanOptionalText(note) });
   } else {
-    // Withdrawing a submission deletes its request along with its evidence.
     const pending = await pendingConfirmationRequest(ctx, "jd", taskId, cycle.start, task.recurrence);
     if (pending) await ctx.db.delete(pending._id);
     await deleteActiveTaskEvidence(ctx, "jd", taskId, cycle.start);
     if (existing) await ctx.db.delete(existing._id);
   }
-  // A retry against a task row that already carries this status and cycle is
-  // a no-op; only inconsistent rows (e.g. a drifted status) need the write.
   if (task.status !== status || task.statusCycleStart !== cycle.start) {
     await ctx.db.patch(taskId, { status, statusCycleStart: cycle.start, updatedAt: now });
   }
@@ -1582,21 +1309,17 @@ export const setJdPausedBulk = mutation({
     const now = Date.now();
     const timeZone = company.timeZone ?? defaultTimeZone;
     const calendar = await loadWorkCalendar(ctx, args.companyId);
-    // All checks and writes share one transaction: a stale or forbidden row
-    // rejects the entire selection, rather than partially changing it.
     for (const taskId of args.taskIds) {
       const task = await ctx.db.get(taskId);
       if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "jd", auth))) throw new ConvexError("Task not found.");
       if (!(await canManageJdLifecycle(ctx, args.companyId, membership, task, auth, args.paused))) throw new ConvexError("You can only make tasks active or inactive within your managed scope.");
-      if ((task.pausedAt !== undefined) === args.paused) continue; // Retry-safe.
+      if ((task.pausedAt !== undefined) === args.paused) continue;
       await transitionJdTaskActiveState(ctx, { companyId: args.companyId, task, paused: args.paused, actorMembershipId: membership._id, now, timeZone, calendar });
     }
     return null;
   },
 });
 
-// One active/inactive transition for a JD task, shared by the bulk mutation
-// and the import commit path. Callers authorize and guard no-ops first.
 export async function transitionJdTaskActiveState(
   ctx: MutationCtx,
   args: {
@@ -1613,15 +1336,11 @@ export async function transitionJdTaskActiveState(
   const cycle = effectiveCurrentJdCycle(args.calendar, task.recurrence, args.now, args.timeZone);
   if (args.paused) {
     await preserveJdCompletionStamp(ctx, task, cycle.start + 1, args.timeZone, args.calendar);
-    // Freeze both the grid and deadline bound. Deferred catch-up may keep
-    // pre-pause history, but must never turn suspended deadlines into misses.
     await ctx.scheduler.runAfter(0, internal.tasks.catchUpMissedJdCycles, {
       taskId: task._id, schedule: { recurrence: task.recurrence, cycleStartedAt: task.cycleStartedAt, through: cycle.start, deadlineThrough: args.now },
     });
     await ctx.db.patch(task._id, { pausedAt: args.now, overdueAt: undefined, updatedAt: args.now });
   } else {
-    // Rejoin the existing calendar grid, not a backlog of suspended cycles.
-    // Keep same-cycle completion rows: resuming must not erase history.
     const sameCycle = task.statusCycleStart === cycle.start;
     await ctx.db.patch(task._id, { pausedAt: undefined, cycleStartedAt: cycle.start, status: sameCycle ? task.status : "due", statusCycleStart: cycle.start, overdueAt: undefined, updatedAt: args.now });
   }
@@ -1633,38 +1352,14 @@ export const updateJdStatus = mutation({
   handler: async (ctx, args) => { await setJdStatus(ctx, args.companyId, args.taskId, args.status, undefined, args.evidence); return null; },
 });
 
-export const completeJd = mutation({
-  args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), note: v.optional(v.string()), evidence: v.optional(evidenceInputValidator) },
-  handler: async (ctx, args) => { await setJdStatus(ctx, args.companyId, args.taskId, "completed", args.note, args.evidence); return null; },
-});
-
-export const listJdCycleRecords = query({
-  args: { companyId: v.id("companies"), taskId: v.id("jdTasks") },
-  handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
-    const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
-    const task = await ctx.db.get(args.taskId);
-    if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "jd", auth))) throw new ConvexError("Task not found.");
-    return await ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", args.taskId)).order("desc").take(100);
-  },
-});
-
-/** Deferred per-task catch-up scheduled by interactive mutations. Idempotent. */
 export const catchUpMissedJdCycles = internalMutation({
   args: { taskId: v.id("jdTasks"), schedule: v.optional(v.object({ recurrence: recurrenceValidator, cycleStartedAt: v.number(), through: v.optional(v.number()), stoppedAt: v.optional(v.number()), deadlineThrough: v.optional(v.number()) })) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.taskId);
     if (!task) return null;
     if (args.schedule) {
-      // The initiating mutation already replaced the task's recurrence and
-      // cycleStartedAt, so the old grid only exists in this snapshot. The
-      // legacy completion stamp was preserved synchronously, and the new
-      // grid's cycleStartedAt must not move from here.
       const timeZone = await companyTimeZone(ctx, task.companyId);
       const calendar = await loadWorkCalendar(ctx, task.companyId);
-      // An older recurrence snapshot can outlive a pause and resume. The
-      // first subsequent pause permanently caps its deadlines, even after
-      // later resumes or further pauses remove/replace task.pausedAt.
       const firstPause = args.schedule.deadlineThrough === undefined
         ? await ctx.db.query("taskActivityLogs")
           .withIndex("by_taskType_and_taskId_and_event_and_createdAt", (q) => q.eq("taskType", "jd").eq("taskId", task._id).eq("event", "paused").gte("createdAt", args.schedule!.stoppedAt ?? args.schedule!.through ?? task.createdAt))
@@ -1672,21 +1367,12 @@ export const catchUpMissedJdCycles = internalMutation({
         : null;
       const deadlineThrough = args.schedule.deadlineThrough ?? firstPause?.createdAt;
       const now = Math.min(Date.now(), deadlineThrough ?? Infinity);
-      // `through` freezes the walk's bound at the grid position where the old
-      // schedule stopped — cycles after the recurrence change are not the old
-      // schedule's to record.
       const throughStart = args.schedule.through ?? currentJdCycle(args.schedule.recurrence, now, timeZone).start;
       const { occurrences, nextActiveAt } = elapsedJdOccurrences(calendar, args.schedule.recurrence, args.schedule.cycleStartedAt, now, 200, timeZone, throughStart);
       const completionThrough = args.schedule.stoppedAt ?? args.schedule.deadlineThrough ?? now;
-      // The two index lookups per elapsed cycle now run in parallel; each
-      // stays bounded to its own cycle start so retired rows from older,
-      // denser grids are never scanned.
       const perCycle = await Promise.all(
         occurrences.map((cycle) =>
           Promise.all([
-            // Credit work belonging to this grid when it stopped. Deadlines
-            // depend on the mutable calendar, so they are not cycle identity.
-            // Earlier retired grids and work completed after the stop do not count.
             ctx.db.query("jdTaskCompletions")
               .withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", task._id).eq("cycleStart", cycle.start))
               .filter((q) => q.and(
@@ -1709,18 +1395,12 @@ export const catchUpMissedJdCycles = internalMutation({
           await ctx.db.insert("jdTaskCycleRecords", { companyId: task.companyId, jdTaskId: task._id, cycleStart: cycle.start, cycleEnd: cycle.deadline, status: "missed", recordedAt: now });
         }
       }
-      // The batch cap may leave elapsed old-grid cycles unprocessed; continue
-      // from the first unprocessed start so the tail of history is not lost.
       if (occurrences.length === 200) {
         await ctx.scheduler.runAfter(0, internal.tasks.catchUpMissedJdCycles, {
           taskId: args.taskId,
           schedule: { ...args.schedule, cycleStartedAt: nextActiveAt, deadlineThrough },
         });
       } else if (deadlineThrough === undefined && nextActiveAt < throughStart) {
-        // The walk stopped at an old-grid occurrence whose shifted deadline is
-        // still pending. The task's new-grid floor will never revisit it, so
-        // schedule the one re-check that records it if it goes undone — still
-        // bounded by the same change instant.
         const deadline = occurrenceDeadline(calendar, args.schedule.recurrence, nextJdCycleStart(nextActiveAt, args.schedule.recurrence, timeZone), timeZone);
         if (deadline !== null && deadline > now) {
           await ctx.scheduler.runAfter(deadline - now, internal.tasks.catchUpMissedJdCycles, {
@@ -1745,9 +1425,6 @@ export const recordMissedJdCyclesBatch = internalMutation({
     const page = await ctx.db.query("jdTasks").paginate({ numItems: 10, cursor: args.cursor ?? null });
     for (const task of page.page) {
       if (task.pausedAt !== undefined) continue;
-      // Skip the catch-up entirely when no cycle has elapsed for this task:
-      // the cron scans every JD task hourly, so the common case must not
-      // touch completion/cycle-record reads at all.
       const timeZone = await (timeZones.get(task.companyId) ?? timeZones.set(task.companyId, companyTimeZone(ctx, task.companyId)).get(task.companyId)!);
       if (currentJdCycle(task.recurrence, now, timeZone).start > task.cycleStartedAt) {
         const calendar = await (calendars.get(task.companyId) ?? calendars.set(task.companyId, loadWorkCalendar(ctx, task.companyId)).get(task.companyId)!);
@@ -1867,7 +1544,7 @@ export const countMissedJdCycles = internalQuery({
 export const getOneTime = query({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId || !(await visible(ctx, args.companyId, membership, task, "one_time", auth))) throw new ConvexError("Task not found.");
@@ -1901,7 +1578,7 @@ export const createOneTime = mutation({
 export const updateOneTime = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), dueDate: v.optional(v.number()), time: v.optional(v.string()), quantity: v.optional(v.number()), assigneeMembershipIds: v.array(v.id("companyMemberships")), priority: priorityValidator, evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -1910,8 +1587,6 @@ export const updateOneTime = mutation({
     const confirmer = args.confirmerMembershipId === undefined ? task.confirmerMembershipId : args.confirmerMembershipId ?? undefined;
     if (confirmer !== task.confirmerMembershipId) {
       await assertConfirmerChangeAllowed(ctx, args.companyId, membership, task, "one_time", capabilities, confirmer);
-      // Only a newly chosen confirmer is validated, so a confirmer who later
-      // lost the capability never blocks unrelated edits to the task.
       if (confirmer !== undefined) await assertConfirmerInCompany(ctx, args.companyId, confirmer);
     }
     const assigneesChanged = task.assigneeMembershipIds.length !== args.assigneeMembershipIds.length || args.assigneeMembershipIds.some((id) => !task.assigneeMembershipIds.includes(id));
@@ -1954,7 +1629,7 @@ export const updateOneTimeText = mutation({
   args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), title: v.optional(v.string()), description: v.optional(v.string()), notes: v.optional(v.string()) },
   handler: async (ctx, args) => {
     if (args.title === undefined && args.description === undefined && args.notes === undefined) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -1994,15 +1669,13 @@ export const updateOneTimeFields = mutation({
   handler: async (ctx, args) => {
     const hasUpdate = args.title !== undefined || args.description !== undefined || args.notes !== undefined || args.dueDate !== undefined || args.time !== undefined || args.quantity !== undefined || args.assigneeMembershipIds !== undefined || args.priority !== undefined || args.evidenceRequired !== undefined || args.confirmerMembershipId !== undefined;
     if (!hasUpdate) return null;
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
     if (!task || task.companyId !== args.companyId) throw new ConvexError("Task not found.");
     await assertCanUpdateTask(ctx, args.companyId, membership, updateAuthTargets(task), "one_time", capabilities);
     const confirmer = args.confirmerMembershipId === undefined ? task.confirmerMembershipId : args.confirmerMembershipId ?? undefined;
     if (confirmer !== task.confirmerMembershipId) {
       await assertConfirmerChangeAllowed(ctx, args.companyId, membership, task, "one_time", capabilities, confirmer);
-      // Only a newly chosen confirmer is validated, so a confirmer who later
-      // lost the capability never blocks unrelated edits to the task.
       if (confirmer !== undefined) await assertConfirmerInCompany(ctx, args.companyId, confirmer);
     }
     if (args.assigneeMembershipIds !== undefined) {
@@ -2056,7 +1729,7 @@ export const updateOneTimeFields = mutation({
 });
 
 async function setOneTimeStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"oneTimeTasks">, status: ManualStatus, evidence?: EvidenceInput) {
-  const { membership, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanUpdateTaskStatus(ctx, companyId, membership, task, "one_time", capabilities);
@@ -2070,32 +1743,22 @@ async function setOneTimeStatus(ctx: MutationCtx, companyId: Id<"companies">, ta
   if (status === "completed") {
     const activeEvidence = await activeTaskEvidence(ctx, "one_time", taskId);
     if (activeEvidence) {
-      // Keep a retry idempotent, but never report a different submission as
-      // saved when the task already holds someone else's evidence.
       if (evidence && !evidenceMatchesSubmission(activeEvidence, evidence)) {
         throw new ConvexError("This task was already completed with different evidence.");
       }
-      // The completion is already recorded; rewriting the row would move the
-      // stamp to the retry time and actor.
       if (previousStatus === "completed") return null;
     } else if (evidence) {
       const validated = await validateEvidenceInput(ctx, { companyId, membershipId: membership._id, evidence, now });
       await storeTaskEvidence(ctx, { companyId, taskType: "one_time", taskId, createdByMembershipId: membership._id, now, evidence: validated });
     } else if (task.evidenceRequired === true && previousStatus !== "completed") {
-      // Reaffirming Completed is an idempotent no-op, so enabling the flag
-      // after the fact must not strand the task in an unchangeable state.
       throw new ConvexError("Evidence is required to complete this task.");
     }
     const confirmer = task.confirmerMembershipId;
     const isConfirmer = confirmer !== undefined && confirmer === membership._id;
-    // Losing tasks:confirm also loses the direct-completion bypass; submitting
-    // a request addressed to yourself would leave the task stuck forever.
     if (isConfirmer && task.status !== "completed" && !capabilities.has("tasks:confirm")) {
       throw new ConvexError("You can no longer confirm this task. Ask an admin to choose a new confirmer.");
     }
     if (confirmer !== undefined && !isConfirmer && task.status !== "completed") {
-      // Someone other than the designated confirmer submitted. A retry keeps
-      // the original submission time instead of moving the stamp.
       if (!(await pendingConfirmationRequest(ctx, "one_time", taskId))) {
         await ctx.db.insert("taskConfirmationRequests", {
           companyId,
@@ -2119,16 +1782,12 @@ async function setOneTimeStatus(ctx: MutationCtx, companyId: Id<"companies">, ta
     const pending = await pendingConfirmationRequest(ctx, "one_time", taskId);
     if (pending) {
       if (isConfirmer) {
-        // The confirmer completing the task in the ordinary flow approves the
-        // submission, keeping its original time and author.
         await resolveConfirmationRequest(ctx, pending, membership._id, now);
         return null;
       }
-      // A task without a confirmer has no live submission to resolve.
       await ctx.db.delete(pending._id);
     }
   } else {
-    // Withdrawing a submission deletes its request along with its evidence.
     const pending = await pendingConfirmationRequest(ctx, "one_time", taskId);
     if (pending) await ctx.db.delete(pending._id);
     await deleteActiveTaskEvidence(ctx, "one_time", taskId);
@@ -2150,17 +1809,11 @@ export const updateOneTimeStatus = mutation({
   handler: async (ctx, args) => { await setOneTimeStatus(ctx, args.companyId, args.taskId, args.status, args.evidence); return null; },
 });
 
-export const completeOneTime = mutation({
-  args: { companyId: v.id("companies"), taskId: v.id("oneTimeTasks"), evidence: v.optional(evidenceInputValidator) },
-  handler: async (ctx, args) => { await setOneTimeStatus(ctx, args.companyId, args.taskId, "completed", args.evidence); return null; },
-});
-
 export const confirmTaskCompletion = mutation({
   args: { companyId: v.id("companies"), requestId: v.id("taskConfirmationRequests") },
   handler: async (ctx, args) => {
     const { membership } = await requireCapability(ctx, args.companyId, "tasks:confirm");
     const request = await ctx.db.get(args.requestId);
-    // A retry after the request was resolved has nothing left to confirm.
     if (!request) return null;
     if (request.companyId !== args.companyId || request.confirmerMembershipId !== membership._id) throw new ConvexError("Confirmation request not found.");
     await resolveConfirmationRequest(ctx, request, membership._id, Date.now());
@@ -2182,8 +1835,6 @@ export const sendBackTaskCompletion = mutation({
       const task = taskId ? await ctx.db.get(taskId) : null;
       if (taskId && task && task.companyId === args.companyId && request.cycleStart !== undefined) {
         if (request.recurrence !== task.recurrence) {
-          // A submission from a superseded grid becomes retired missed
-          // history; the current grid's status and records stay untouched.
           if (request.cycleEnd !== undefined) {
             await ctx.db.insert("jdTaskCycleRecords", { companyId: args.companyId, jdTaskId: taskId, cycleStart: request.cycleStart, cycleEnd: request.cycleEnd, status: "missed", recordedAt: now, retiredAt: now });
           }
@@ -2195,8 +1846,6 @@ export const sendBackTaskCompletion = mutation({
             await ctx.db.patch(taskId, { status: "in_progress", statusCycleStart: request.cycleStart, updatedAt: now });
             await logTaskActivity(ctx, { companyId: args.companyId, taskType: "jd", taskId, actorMembershipId: membership._id, event: "status_changed", fromStatus: "awaiting_confirmation", toStatus: "in_progress", createdAt: now });
           } else if (request.cycleEnd !== undefined && !(await currentJdCycleRecord(ctx, taskId, request.cycleStart))) {
-            // Catch-up deferred this elapsed cycle while it was pending; it is
-            // missed now that the submission is rejected.
             await ctx.db.insert("jdTaskCycleRecords", { companyId: args.companyId, jdTaskId: taskId, cycleStart: request.cycleStart, cycleEnd: request.cycleEnd, status: "missed", recordedAt: now });
           }
         }
@@ -2217,13 +1866,6 @@ export const sendBackTaskCompletion = mutation({
 const DELETE_RELATED_BATCH = 500;
 const DELETE_BULK_TASK_LIMIT = 100;
 
-/**
- * Deletes one batch of a task's related rows per call. Returns true while any
- * table still had rows for the task so the caller can re-schedule itself —
- * related-row volume is unbounded, so the purge must not live in a single
- * transaction. Idempotent: rows are keyed by taskId, so re-runs only pick up
- * what remains.
- */
 async function deleteTaskRelatedBatch(ctx: MutationCtx, taskType: TaskKind, taskId: string): Promise<boolean> {
   if (await deleteTaskEvidenceBatch(ctx, taskType, taskId)) return true;
   const loaders: (() => Promise<{ _id: Id<"jdTaskCompletions" | "jdTaskCycleRecords" | "taskConfirmationRequests" | "taskComments" | "taskActivityLogs" | "taskAttachments">; storageId?: Id<"_storage"> }[]>)[] = [];
@@ -2252,10 +1894,6 @@ async function deleteTaskRelatedBatch(ctx: MutationCtx, taskType: TaskKind, task
   return false;
 }
 
-/**
- * Continues a task's related-row purge in a fresh transaction after the
- * initiating delete commits. Same pattern as aiChat.deleteSessionMessages.
- */
 export const purgeTaskRelatedRows = internalMutation({
   args: { taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string() },
   handler: async (ctx, args) => {
@@ -2266,12 +1904,10 @@ export const purgeTaskRelatedRows = internalMutation({
 });
 
 async function purgeJdTask(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"jdTasks">) {
-  const { membership, user, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, user, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanDeleteTask(ctx, companyId, membership, updateAuthTargets(task), "jd", capabilities);
-  // Deleting the task doc makes its related rows unreachable (all reads go
-  // through task visibility); the scheduled purge reclaims them in batches.
   await ctx.db.delete(taskId);
   await ctx.scheduler.runAfter(0, internal.tasks.purgeTaskRelatedRows, { taskType: "jd", taskId });
   const now = Date.now();
@@ -2279,7 +1915,7 @@ async function purgeJdTask(ctx: MutationCtx, companyId: Id<"companies">, taskId:
 }
 
 async function purgeOneTimeTask(ctx: MutationCtx, companyId: Id<"companies">, taskId: Id<"oneTimeTasks">) {
-  const { membership, user, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, user, capabilities } = await requireCompanyAccess(ctx, companyId);
   const task = await ctx.db.get(taskId);
   if (!task || task.companyId !== companyId) throw new ConvexError("Task not found.");
   await assertCanDeleteTask(ctx, companyId, membership, updateAuthTargets(task), "one_time", capabilities);
@@ -2317,23 +1953,10 @@ export const deleteOneTimeBulk = mutation({
   },
 });
 
-export const listComments = query({
-  args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
-    const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
-    await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
-    const page = await ctx.db.query("taskComments").withIndex("by_task", (q) => q.eq("taskType", args.taskType).eq("taskId", args.taskId)).order("desc").paginate(args.paginationOpts);
-    const authors = await enrich(ctx, page.page.map((comment) => comment.authorMembershipId));
-    const authorById = new Map(authors.map((author) => [author.membership._id, author]));
-    return { ...page, page: page.page.map((comment) => ({ ...comment, author: authorById.get(comment.authorMembershipId) ?? null })) };
-  },
-});
-
 export const listActivity = query({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { normalized } = await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
     const limit = Math.min(Math.max(Math.floor(args.limit ?? 50), 1), 100);
@@ -2374,8 +1997,6 @@ export const addAttachment = mutation({
     }
     const metadata = await ctx.db.system.get("_storage", args.storageId);
     if (!metadata) throw new ConvexError("Uploaded file not found.");
-    // Only the caller's own claim, for this exact blob, is exempt from the
-    // reservation check below. Anything else would name someone else's upload.
     const claim = args.claimId ? await ctx.db.get(args.claimId) : null;
     if (
       args.claimId &&
@@ -2386,21 +2007,15 @@ export const addAttachment = mutation({
     ) {
       throw new ConvexError("Upload claim not found.");
     }
-    // A blob is reserved for the upload that claimed it; attaching it here
-    // would take the file that uploader is about to save.
     if (await isStorageBlobClaimed(ctx, args.storageId, { taskClaimId: claim?._id })) {
       throw new ConvexError("This file is already attached.");
     }
     const attachmentId = await ctx.db.insert("taskAttachments", { companyId: args.companyId, taskType: args.taskType, taskId: normalized, storageId: args.storageId, fileName: nonEmpty(args.fileName, "File name"), contentType: metadata.contentType ?? args.contentType, size: metadata.size ?? args.size, createdByMembershipId: membership._id, createdAt: Date.now() });
-    // Consume the upload claim so it cannot later "clean up" this blob.
     if (claim) await ctx.db.delete(claim._id);
     return attachmentId;
   },
 });
 
-// Binds the blob produced by an upload POST to the claim issued with its URL.
-// Binding is what makes the claim a single-use cleanup token: orphan cleanup
-// can only ever delete this exact blob.
 async function bindClaimToStorage(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -2416,13 +2031,10 @@ async function bindClaimToStorage(
   }
   const metadata = await ctx.db.system.get("_storage", storageId);
   if (!metadata) throw new ConvexError("Uploaded file not found.");
-  // A blob owned by any feature (or another claim) must never become this
-  // claim's cleanup target.
   const owned =
     (await isStorageBlobContentReferenced(ctx, storageId)) ||
     (await isStorageBlobClaimed(ctx, storageId, { taskClaimId: claimId }));
   if (owned) throw new ConvexError("This file is already attached.");
-  // A claim may only own a blob uploaded after it was issued.
   if (storagePredatesClaim(metadata, claim.createdAt)) {
     throw new ConvexError("This upload predates its claim. Upload the file again.");
   }
@@ -2441,7 +2053,7 @@ export const bindUploadClaim = mutation({
 export const listAttachments = query({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { normalized } = await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
     const page = await ctx.db.query("taskAttachments").withIndex("by_task", (q) => q.eq("taskType", args.taskType).eq("taskId", normalized)).order("desc").paginate(args.paginationOpts);
@@ -2452,7 +2064,7 @@ export const listAttachments = query({
 export const deleteAttachment = mutation({
   args: { companyId: v.id("companies"), attachmentId: v.id("taskAttachments") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const attachment = await ctx.db.get(args.attachmentId);
     if (!attachment || attachment.companyId !== args.companyId) throw new ConvexError("Attachment not found.");
     const { task } = await getVisibleTask(ctx, args.companyId, membership, attachment.taskType, attachment.taskId, await taskVisibilityAuth(ctx, args.companyId, membership, capabilities));
@@ -2469,11 +2081,6 @@ export const deleteAttachment = mutation({
   },
 });
 
-// Reclaims the blob when recording an upload as an attachment or evidence
-// failed (e.g. the task was deleted mid-upload, the dialog closed, or the
-// completion was rejected). Only the blob already bound to the claim is
-// eligible: a caller-supplied storageId is never trusted, so one member can
-// never name another member's or tenant's blob for deletion.
 async function discardUploadClaim(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -2501,16 +2108,13 @@ export const deleteOrphanedUpload = mutation({
   },
 });
 
-// Evidence follows the same rule as completion: assignees always qualify;
-// everyone else needs normal task update access. Both issuing and binding an
-// evidence upload claim run through this check.
 async function requireEvidenceSubmission(
   ctx: MutationCtx,
   companyId: Id<"companies">,
   taskType: TaskKind,
   taskId: string,
 ) {
-  const { membership, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, capabilities } = await requireCompanyAccess(ctx, companyId);
   const normalized = taskType === "jd" ? ctx.db.normalizeId("jdTasks", taskId) : ctx.db.normalizeId("oneTimeTasks", taskId);
   if (!normalized) throw new ConvexError("Task not found.");
   const task = await ctx.db.get(normalized);
@@ -2528,9 +2132,6 @@ export const generateEvidenceUploadUrl = mutation({
   },
 });
 
-// Binds an evidence upload to its claim with evidence-completion rights (the
-// attachment capability is irrelevant here). Without the binding, submission
-// would accept any storageId the caller happened to know.
 export const bindEvidenceUploadClaim = mutation({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), claimId: v.id("taskUploadClaims"), storageId: v.id("_storage") },
   handler: async (ctx, args) => {
@@ -2543,7 +2144,7 @@ export const bindEvidenceUploadClaim = mutation({
 export const discardEvidenceUpload = mutation({
   args: { companyId: v.id("companies"), claimId: v.id("taskUploadClaims") },
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     await discardUploadClaim(ctx, args.companyId, membership._id, args.claimId);
     return null;
   },
@@ -2552,11 +2153,9 @@ export const discardEvidenceUpload = mutation({
 export const getTaskEvidence = query({
   args: { companyId: v.id("companies"), taskType: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { task, normalized } = await getVisibleTask(ctx, args.companyId, membership, args.taskType, args.taskId, auth);
-    // Full history, newest first. Storage IDs never leave the server; clients
-    // receive short-lived signed URLs instead.
     const page = await ctx.db.query("taskEvidence").withIndex("by_task", (q) => q.eq("taskType", args.taskType).eq("taskId", normalized)).order("desc").paginate(args.paginationOpts);
     const authors = await enrich(ctx, page.page.map((row) => row.createdByMembershipId));
     const authorById = new Map(authors.map((author) => [author.membership._id, author]));
@@ -2581,16 +2180,12 @@ export const getTaskEvidence = query({
   },
 });
 
-// Abandoned claims (failed uploads, closed tabs) are reclaimed once the URL
-// they guard could no longer have completed an upload anyway — including the
-// bound blob when it was never attached.
 export const sweepExpiredTaskUploadClaims = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
     const cutoff = Date.now() - TASK_UPLOAD_CLAIM_TTL_MS;
     const page = await ctx.db.query("taskUploadClaims").order("asc").paginate({ numItems: 200, cursor: args.cursor ?? null });
     for (const claim of page.page) {
-      // Rows scan in creation order — a fresh claim means the rest are fresh.
       if (claim.createdAt >= cutoff) return null;
       const storageId = claim.storageId;
       await ctx.db.delete(claim._id);
@@ -2610,7 +2205,7 @@ export const assignableUsers = query({
     search: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const prefix = args.kind === "jd" ? "tasks:jd" : "tasks:one_time";
     const canCreateOrUpdate = caps.has(`${prefix}:create` as any) || caps.has(`${prefix}:update:any` as any) || caps.has(`${prefix}:update:managed` as any) || caps.has(`${prefix}:update:self` as any);
     if (!canCreateOrUpdate) return { users: [], isTruncated: false };
@@ -2684,23 +2279,15 @@ export const assignableUsers = query({
 export const filterableAssignees = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const ids = await scopedMembershipIds(ctx, args.companyId, membership, capabilities);
     return await enrich(ctx, Array.from(ids));
   },
 });
 
-// Bounds the reporting-line lookup; a larger assignee set gets no suggestion.
 const CONFIRMER_SUGGESTION_ASSIGNEE_LIMIT = 50;
-// Bounds the confirming-role scan, which also reads inactive members.
 const CONFIRMER_SCAN_LIMIT = DEFAULT_QUERY_LIMIT * 2;
 
-/**
- * Who should confirm work for these assignees: the people they report to, or
- * when they report to nobody, the company's preferred admin, else its admins.
- * The dialog picks one suggestion at random. Assignees never confirm their own
- * work, and only members who can confirm are suggested.
- */
 async function suggestConfirmers(
   ctx: QueryCtx,
   company: Doc<"companies">,
@@ -2730,12 +2317,9 @@ async function suggestConfirmers(
 export const eligibleConfirmers = query({
   args: { companyId: v.id("companies"), assigneeMembershipIds: v.optional(v.array(v.id("companyMemberships"))) },
   handler: async (ctx, args) => {
-    const { capabilities, company } = await requireMembership(ctx, args.companyId);
-    // Company settings choose the preferred admin from the same list.
+    const { capabilities, company } = await requireCompanyAccess(ctx, args.companyId);
     const canConfigureTask = ["tasks:jd:create", "tasks:one_time:create", "tasks:jd:update:any", "tasks:jd:update:managed", "tasks:jd:update:self", "tasks:one_time:update:any", "tasks:one_time:update:managed", "tasks:one_time:update:self", "company:manage_settings"].some((capability) => capabilities.has(capability as Capability));
     if (!canConfigureTask) throw new ConvexError("You do not have access to do that.");
-    // Read members by confirming role, so a large company's other members never
-    // push confirmers out of the bounded list.
     const roleCache = new Map<string, Promise<Set<Capability>>>();
     const roles = await takeWithOverflow(
       (limit) => ctx.db.query("roles").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).take(limit),
@@ -2755,8 +2339,6 @@ export const eligibleConfirmers = query({
         if (candidate.active) ids.push(candidate._id);
       }
     }
-    // Suggested people are checked on their own, so the bounded list above
-    // never hides a manager; their records join the returned users.
     const suggestion = await suggestConfirmers(ctx, company, args.assigneeMembershipIds ?? [], roleCache);
     const userIds = [...new Set([...ids, ...(suggestion?.membershipIds ?? [])])];
     return { users: await enrich(ctx, userIds), isTruncated, suggestion };
@@ -2803,7 +2385,6 @@ export const listAwaitingConfirmation = query({
   },
 });
 
-
 type AiAssignee = { name: string; role: string };
 
 function visibleAssigneeIds(task: Doc<"jdTasks"> | Doc<"oneTimeTasks">, scopedMembershipIds?: Set<Id<"companyMemberships">>) {
@@ -2818,8 +2399,6 @@ function aiOneTimeRow(task: Doc<"oneTimeTasks">, state: { status: string; dueAt:
   return { kind: "one_time" as const, id: task._id, reference: task.reference, title: task.title, description: task.description, notes: task.notes, status: state.status, dueAt: task.dueDate, priority: task.priority, quantity: task.quantity, time: task.time, evidenceRequired: task.evidenceRequired === true, confirmationRequired: task.confirmerMembershipId !== undefined, assignees: visibleAssigneeIds(task, scopedMembershipIds).map((id) => assignees.get(id)).filter(Boolean) };
 }
 
-// Single-task wrapper for the mutation/detail paths — the list path batches
-// assignee reads itself, so this only enriches the one task's assignees.
 async function aiTaskRow(ctx: Ctx, kind: TaskKind, task: Doc<"jdTasks"> | Doc<"oneTimeTasks">, scopedMembershipIds?: Set<Id<"companyMemberships">>) {
   const assigneeRows = await enrich(ctx, visibleAssigneeIds(task, scopedMembershipIds));
   const assignees = new Map<Id<"companyMemberships">, AiAssignee>(assigneeRows.map((row) => [row.membership._id, { name: row.user.fullName ?? row.user.email, role: row.membership.role }]));
@@ -2830,15 +2409,13 @@ async function aiTaskRow(ctx: Ctx, kind: TaskKind, task: Doc<"jdTasks"> | Doc<"o
   return aiOneTimeRow(task as Doc<"oneTimeTasks">, oneState(task as Doc<"oneTimeTasks">), scopedMembershipIds, assignees);
 }
 
-// Source rows scanned per kind before giving up; enough that a sparse status
-// or scoped-viewer match usually surfaces instead of silently coming back empty.
 const AI_LIST_TASK_SCAN_LIMIT = 400;
 const AI_LIST_TASK_EVAL_CHUNK = 32;
 
 export const aiListVisible = query({
   args: { companyId: v.id("companies"), status: v.union(v.literal("all"), v.literal("due"), v.literal("overdue"), v.literal("done")), limit: v.number(), search: v.optional(v.string()), kind: v.optional(v.union(v.literal("jd"), v.literal("one_time"))) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const [scopedJd, scopedOneTime] = await Promise.all([
       displayScopedMembershipIds(ctx, args.companyId, auth, "tasks:jd:view:any"),
@@ -2850,14 +2427,7 @@ export const aiListVisible = query({
     const now = Date.now();
     const timeZone = await companyTimeZone(ctx, args.companyId);
     const calendar = await loadWorkCalendar(ctx, args.companyId);
-    // Convex allows only one .paginate() call per function and this handler
-    // scans two tables, so each scan is a single bounded take() of the newest
-    // rows; `exhausted` reports whether matching rows may remain. Rows are
-    // evaluated newest-first in small batches and the scan stops as soon as
-    // the requested count fills. Enrichment is deferred: candidates are only
-    // visibility- and state-checked here, and assignees load in one batch
-    // across all matches so the scan budget also bounds total reads below
-    // transaction limits.
+    // Convex allows one .paginate() per function and this scans two tables, so each is a bounded take().
     const collect = async (kind: TaskKind, table: "jdTasks" | "oneTimeTasks") => {
       const page = table === "jdTasks"
         ? await ctx.db.query("jdTasks").withIndex("by_companyId_and_pausedAt", (q) => q.eq("companyId", args.companyId).eq("pausedAt", undefined)).order("desc").take(AI_LIST_TASK_SCAN_LIMIT)
@@ -2902,7 +2472,7 @@ export const aiListVisible = query({
 export const aiGetDetail = query({
   args: { companyId: v.id("companies"), kind: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string() },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     const { task } = await getVisibleTask(ctx, args.companyId, membership, args.kind, args.taskId, auth);
     const comments = await ctx.db.query("taskComments").withIndex("by_task", (q) => q.eq("taskType", args.kind).eq("taskId", task._id)).order("desc").take(5);
@@ -2915,10 +2485,8 @@ export const aiGetDetail = query({
 export const aiSetStatus = mutation({
   args: { companyId: v.id("companies"), kind: v.union(v.literal("jd"), v.literal("one_time")), taskId: v.string(), status: statusValidator, note: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const { normalized, task } = await getVisibleTask(ctx, args.companyId, membership, args.kind, args.taskId, await taskVisibilityAuth(ctx, args.companyId, membership, capabilities));
-    // Evidence is captured through the task's completion dialog, so the agent
-    // must not complete these tasks on the user's behalf.
     if (args.status === "completed" && task.evidenceRequired === true) {
       throw new ConvexError("This task requires evidence to complete. Complete it from the task's completion dialog.");
     }
@@ -2943,250 +2511,5 @@ export const aiAddComment = mutation({
     const { membership, capabilities } = await requireCapability(ctx, args.companyId, "tasks:comment");
     const { normalized } = await getVisibleTask(ctx, args.companyId, membership, args.kind, args.taskId, await taskVisibilityAuth(ctx, args.companyId, membership, capabilities));
     return await ctx.db.insert("taskComments", { companyId: args.companyId, taskType: args.kind, taskId: normalized, authorMembershipId: membership._id, body: nonEmpty(args.body, "Comment"), createdAt: Date.now() });
-  },
-});
-
-/**
- * Migrates a single batch of tasks for a given table (jdTasks or oneTimeTasks)
- * using cursor-based pagination to ensure transactions stay bounded.
- */
-export const migrateTaskBatch = internalMutation({
-  args: {
-    table: v.union(v.literal("jdTasks"), v.literal("oneTimeTasks")),
-    cursor: v.union(v.string(), v.null()),
-    batchSize: v.number(),
-    dryRun: v.boolean(),
-    companyId: v.optional(v.id("companies")),
-  },
-  handler: async (ctx, args) => {
-    const baseQuery = args.companyId
-      ? ctx.db.query(args.table).withIndex("by_company", (q) => q.eq("companyId", args.companyId!))
-      : ctx.db.query(args.table);
-
-    const page = await baseQuery.paginate({ numItems: args.batchSize, cursor: args.cursor });
-    let migrated = 0;
-    const batchTargets = new Set<string>();
-    const targets: Array<{ id: string; reference: string; targetRef: string; companyId: string }> = [];
-
-    for (const task of page.page) {
-      if (args.table === "jdTasks") {
-        const match = /^JD-(\d+)$/i.exec(task.reference);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          const newRef = `JD-${String(num).padStart(3, "0")}`;
-          if (task.reference !== newRef) {
-            const key = `${task.companyId}:${newRef}`;
-            if (batchTargets.has(key)) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            const existing = await ctx.db
-              .query("jdTasks")
-              .withIndex("by_companyId_and_reference", (q) =>
-                q.eq("companyId", task.companyId).eq("reference", newRef)
-              )
-              .first();
-            if (existing && existing._id !== task._id) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            batchTargets.add(key);
-            targets.push({ id: task._id, reference: task.reference, targetRef: newRef, companyId: task.companyId });
-            if (!args.dryRun) {
-              await ctx.db.patch(task._id, { reference: newRef });
-            }
-            migrated += 1;
-          }
-        }
-      } else {
-        const match = /^(?:OT|TSK)-(\d+)$/i.exec(task.reference);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          const newRef = `TSK-${String(num).padStart(3, "0")}`;
-          if (task.reference !== newRef) {
-            const key = `${task.companyId}:${newRef}`;
-            if (batchTargets.has(key)) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            const existing = await ctx.db
-              .query("oneTimeTasks")
-              .withIndex("by_companyId_and_reference", (q) =>
-                q.eq("companyId", task.companyId).eq("reference", newRef)
-              )
-              .first();
-            if (existing && existing._id !== task._id) {
-              throw new ConvexError(
-                `Cannot migrate task ${task._id} (${task.reference}) to ${newRef}: target reference already exists in company ${task.companyId}.`
-              );
-            }
-            batchTargets.add(key);
-            targets.push({ id: task._id, reference: task.reference, targetRef: newRef, companyId: task.companyId });
-            if (!args.dryRun) {
-              await ctx.db.patch(task._id, { reference: newRef });
-            }
-            migrated += 1;
-          }
-        }
-      }
-    }
-
-    return {
-      continueCursor: page.continueCursor,
-      isDone: page.isDone,
-      migrated,
-      scanned: page.page.length,
-      targets,
-    };
-  },
-});
-
-/**
- * Migrates existing task codes to the 3-digit format across all batches:
- * - JD tasks: "JD-0001" -> "JD-001"
- * - One-time tasks: "OT-0001" -> "TSK-001" (and normalizes 4-digit "TSK-0001" -> "TSK-001")
- *
- * Designed to handle any number of tasks on prod by running bounded batches.
- * Can be run via the Convex CLI:
- *   npx convex run tasks:migrateTaskCodes '{"dryRun": true}'   # preview changes
- *   npx convex run tasks:migrateTaskCodes '{"dryRun": false}'  # apply changes
- */
-export const migrateTaskCodes = internalAction({
-  args: {
-    dryRun: v.optional(v.boolean()),
-    companyId: v.optional(v.id("companies")),
-    batchSize: v.optional(v.number()),
-  },
-  handler: async (ctx, args) => {
-    const dryRun = args.dryRun ?? false;
-    const batchSize = Math.min(Math.max(args.batchSize ?? 250, 1), 1000);
-
-    // Collision preflight across the whole run (dry-run pass that reserves computed targets)
-    const reservedTargets = new Set<string>();
-    let preflightJdMigrated = 0;
-    let preflightOneTimeMigrated = 0;
-
-    let jdCursor: string | null = null;
-    let jdDone = false;
-    while (!jdDone) {
-      const batchResult: {
-        continueCursor: string;
-        isDone: boolean;
-        migrated: number;
-        targets: Array<{ id: string; reference: string; targetRef: string; companyId: string }>;
-      } = await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-        table: "jdTasks",
-        cursor: jdCursor,
-        batchSize,
-        dryRun: true,
-        companyId: args.companyId,
-      });
-      for (const target of batchResult.targets) {
-        const key = `${target.companyId}:${target.targetRef}`;
-        if (reservedTargets.has(key)) {
-          throw new ConvexError(
-            `Cannot migrate task ${target.id} (${target.reference}) to ${target.targetRef}: target reference already exists in company ${target.companyId}.`
-          );
-        }
-        reservedTargets.add(key);
-      }
-      preflightJdMigrated += batchResult.migrated;
-      jdCursor = batchResult.continueCursor;
-      jdDone = batchResult.isDone;
-    }
-
-    let oneTimeCursor: string | null = null;
-    let oneTimeDone = false;
-    while (!oneTimeDone) {
-      const batchResult: {
-        continueCursor: string;
-        isDone: boolean;
-        migrated: number;
-        targets: Array<{ id: string; reference: string; targetRef: string; companyId: string }>;
-      } = await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-        table: "oneTimeTasks",
-        cursor: oneTimeCursor,
-        batchSize,
-        dryRun: true,
-        companyId: args.companyId,
-      });
-      for (const target of batchResult.targets) {
-        const key = `${target.companyId}:${target.targetRef}`;
-        if (reservedTargets.has(key)) {
-          throw new ConvexError(
-            `Cannot migrate task ${target.id} (${target.reference}) to ${target.targetRef}: target reference already exists in company ${target.companyId}.`
-          );
-        }
-        reservedTargets.add(key);
-      }
-      preflightOneTimeMigrated += batchResult.migrated;
-      oneTimeCursor = batchResult.continueCursor;
-      oneTimeDone = batchResult.isDone;
-    }
-
-    const totalMigratable = preflightJdMigrated + preflightOneTimeMigrated;
-    if (dryRun) {
-      return {
-        dryRun: true,
-        jdMigrated: preflightJdMigrated,
-        oneTimeMigrated: preflightOneTimeMigrated,
-        totalMigrated: totalMigratable,
-      };
-    }
-
-    if (totalMigratable === 0) {
-      return {
-        dryRun: false,
-        jdMigrated: 0,
-        oneTimeMigrated: 0,
-        totalMigrated: 0,
-      };
-    }
-
-    // Real run: preflight passed with no collisions, safe to write
-    let jdMigrated = 0;
-    let oneTimeMigrated = 0;
-
-    jdCursor = null;
-    jdDone = false;
-    while (!jdDone) {
-      const batchResult: { continueCursor: string; isDone: boolean; migrated: number } =
-        await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-          table: "jdTasks",
-          cursor: jdCursor,
-          batchSize,
-          dryRun: false,
-          companyId: args.companyId,
-        });
-      jdMigrated += batchResult.migrated;
-      jdCursor = batchResult.continueCursor;
-      jdDone = batchResult.isDone;
-    }
-
-    oneTimeCursor = null;
-    oneTimeDone = false;
-    while (!oneTimeDone) {
-      const batchResult: { continueCursor: string; isDone: boolean; migrated: number } =
-        await ctx.runMutation(internal.tasks.migrateTaskBatch, {
-          table: "oneTimeTasks",
-          cursor: oneTimeCursor,
-          batchSize,
-          dryRun: false,
-          companyId: args.companyId,
-        });
-      oneTimeMigrated += batchResult.migrated;
-      oneTimeCursor = batchResult.continueCursor;
-      oneTimeDone = batchResult.isDone;
-    }
-
-    return {
-      dryRun: false,
-      jdMigrated,
-      oneTimeMigrated,
-      totalMigrated: jdMigrated + oneTimeMigrated,
-    };
   },
 });

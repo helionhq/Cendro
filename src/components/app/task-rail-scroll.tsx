@@ -96,7 +96,6 @@ export function useTaskRailAutoScroll({
     [railRef]
   );
 
-  // Observers for layout and child updates
   useEffect(() => {
     const node = railRef.current;
     if (!node) return;
@@ -129,7 +128,6 @@ export function useTaskRailAutoScroll({
     };
   }, [syncState, railRef]);
 
-  // Initial mount / company change
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false;
@@ -140,7 +138,6 @@ export function useTaskRailAutoScroll({
     syncState();
   }, [activeCompanyId, scrollActive, syncState]);
 
-  // View state change (user clicks a view tab) -> always smooth scroll into view
   useEffect(() => {
     if (!isInitialMount.current) {
       scrollActive("smooth");
@@ -148,7 +145,6 @@ export function useTaskRailAutoScroll({
     }
   }, [effectiveTaskView, canUseAllTasks, scrollActive, syncState]);
 
-  // Wheel listener
   useEffect(() => {
     const node = railRef.current;
     if (!node) return;

@@ -26,21 +26,17 @@ import {
 import dynamic from "next/dynamic";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../convex/_generated/api";
-import { CompanyProvider, useCompany, type CompanyAccess } from "./company-context";
+import { CompanyProvider, useCompany, type AccessStatus, type CompanyAccess, type LoadingStage } from "./company-context";
 import { useTheme } from "./theme";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { canAccessCompanyManagement, canViewDashboard } from "@/lib/permissions";
 import { useMinuteNow } from "@/lib/use-minute-now";
-import { shellStageLabel, type ShellConnection, type ShellLoadingStage } from "@/lib/shell-access";
-import type { AuthDiagnostic } from "@/lib/auth-diagnostics";
 import { useShellStall } from "./shell-stall";
 import { usePaletteSearch } from "./use-palette-search";
 import { normalizePaletteQuery, PALETTE_MAX_QUERY_LENGTH } from "@/lib/palette-search";
 import { cn, initials } from "@/lib/utils";
 
-// The assistant panel is heavy (AI SDK, markdown rendering) and rarely opened;
-// keep it out of the shell bundle until first use.
 const AiPanel = dynamic(() => import("./ai-panel").then((m) => m.AiPanel), { ssr: false });
 
 const nav = [
@@ -162,7 +158,6 @@ function MobileNavDrawer({
   );
 }
 
-/** Lets any part of the shell open the single palette instance mounted by ShellSearch. */
 const SearchPaletteContext = createContext<(open: boolean) => void>(() => {});
 
 function ShellCard({ children }: { children: React.ReactNode }) {
@@ -402,8 +397,6 @@ function SearchCommandDialog({
   }
 
   const flatRows = sections.flatMap((section) => section.rows);
-  // Selection is tracked by row key, not position, so async results arriving
-  // above the highlighted row can't silently move the Enter target.
   const activeRowIndex = Math.max(0, flatRows.findIndex((row) => row.key === activeKey));
   const truncated = Boolean(entityResults?.jd?.truncated || entityResults?.oneTime?.truncated || entityResults?.sops?.truncated);
 
@@ -596,64 +589,28 @@ function AssistantOrb({ onClick }: { onClick: () => void }) {
   );
 }
 
-function stallCopy(accessStatus: string, stage: ShellLoadingStage | null, diagnostic: AuthDiagnostic): { title: string; body: string } {
+function stallCopy(accessStatus: AccessStatus, stage: LoadingStage | null, email: string | null) {
   if (accessStatus === "convexUnauthenticated") {
-    return { title: "Couldn't verify your sign-in", body: diagnostic.token?.result === "obtained" ? "Cendro has not confirmed this session. Authentication failed; try again or share the support diagnostic." : "Clerk is signed in, but Cendro could not obtain or confirm a session token. Try again or share the support diagnostic." };
+    return { title: "Couldn't verify your sign-in", body: "Cendro could not confirm this session. Try again, or sign out and back in." };
   }
   if (accessStatus === "profileMissing") {
-    return diagnostic.profile === "missing-email"
-      ? { title: "Your profile needs attention", body: "Your account is missing the email claim required for setup. Ask an administrator to check your account." }
+    return email === null
+      ? { title: "Your profile needs attention", body: "Your account is missing the email address required for setup. Ask an administrator to check your account." }
       : { title: "Your profile is still syncing", body: "Your account record hasn't been created yet. If this keeps happening, ask an administrator to check." };
   }
-  if (stage === "session") {
-    return { title: "Sign-in is taking a while", body: "The sign-in service hasn't finished loading. Try again if this persists." };
-  }
-  if (stage === "convex-auth") {
-    return { title: "Securing your session", body: diagnostic.token?.result === "obtained" ? "Clerk is signed in; Cendro is waiting to confirm your session." : "Clerk is signed in; Cendro has not confirmed your session. Token acquisition or confirmation may still be pending." };
-  }
-  if (stage === "data") {
-    return { title: "Loading your workspace", body: "Your session is confirmed, but workspace data has not arrived yet." };
-  }
+  if (stage === "session") return { title: "Sign-in is taking a while", body: "The sign-in service hasn't finished loading." };
+  if (stage === "convex-auth") return { title: "Securing your session", body: "You're signed in; Cendro is still confirming your session." };
+  if (stage === "data") return { title: "Loading your workspace", body: "Your session is confirmed, but workspace data hasn't arrived yet." };
   return { title: "Still loading", body: "This is taking longer than usual." };
 }
 
-function StallCard({
-  accessStatus,
-  stage,
-  elapsedMs,
-  reloads,
-  connection,
-  email,
-  onRetry,
-  diagnostic,
-}: {
-  accessStatus: string;
-  diagnostic: AuthDiagnostic;
-  stage: ShellLoadingStage | null;
-  elapsedMs: number;
-  reloads: number;
-  connection: ShellConnection | null;
+function StallCard({ accessStatus, stage, email, onRetry }: {
+  accessStatus: AccessStatus;
+  stage: LoadingStage | null;
   email: string | null;
   onRetry: () => void;
 }) {
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  async function copyDiagnostic() {
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(diagnostic));
-      setCopyStatus("copied");
-    } catch {
-      setCopyStatus("failed");
-    }
-  }
-  const { title, body } = stallCopy(accessStatus, stage, diagnostic);
-  const elapsedSeconds = Math.round(elapsedMs / 1000);
-  const socket = connection
-    ? connection.isWebSocketConnected
-      ? "websocket connected"
-      : connection.hasEverConnected
-        ? "websocket disconnected"
-        : "websocket not connected"
-    : "websocket state unknown";
+  const { title, body } = stallCopy(accessStatus, stage, email);
   return (
     <ShellCard>
       {accessStatus !== "loading" || stage !== "session" ? (
@@ -663,25 +620,8 @@ function StallCard({
       ) : null}
       <h1 className="text-xl font-semibold">{title}</h1>
       <p className="mt-2 text-sm text-[var(--ink-muted)]">{body}</p>
-      <p className="mt-3 text-xs text-[var(--ink-faint)]">
-        {stage ? `Waiting on ${shellStageLabel(stage)} · ` : ""}
-        {elapsedSeconds}s · {socket} · connection retries {connection?.connectionRetries ?? 0}
-        {reloads > 0 ? ` · retried ${reloads}x` : ""}
-        {typeof navigator !== "undefined" && navigator.onLine === false ? " · offline" : ""}
-      </p>
-      {email && <p className="mt-1 text-xs text-[var(--ink-faint)]">Signed in as {email}</p>}
-      <details className="mt-3 text-xs text-[var(--ink-muted)]">
-        <summary className="cursor-pointer">Support diagnostic</summary>
-        <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-all select-text">{JSON.stringify(diagnostic, null, 2)}</pre>
-      </details>
-      <p className="mt-3 text-xs text-[var(--ink-muted)]">Copy the support diagnostic and send it to your administrator. No developer tools needed; it excludes tokens and workspace content.</p>
-      <div className="mt-5 flex flex-wrap gap-2">
-        <Button variant="primary" onClick={onRetry}>Try again</Button>
-        <Button variant="secondary" onClick={() => void copyDiagnostic()}>Copy support diagnostic</Button>
-      </div>
-      <p role="status" className="mt-2 text-xs text-[var(--ink-muted)]">
-        {copyStatus === "copied" ? "Copied. Paste it into your message to support." : copyStatus === "failed" ? "Copy was blocked. Open Support diagnostic above and select and copy the text." : ""}
-      </p>
+      {email && <p className="mt-3 text-xs text-[var(--ink-faint)]">Signed in as {email}</p>}
+      <Button className="mt-5" variant="primary" onClick={onRetry}>Try again</Button>
     </ShellCard>
   );
 }
@@ -689,10 +629,11 @@ function StallCard({
 function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; isPlatformAdmin: boolean }) {
   const path = usePathname();
   const router = useRouter();
-  const { accessStatus, email, activeCompanyId, active, loadingStage, connection } = useCompany();
+  const { accessStatus, email, activeCompanyId, active, loadingStage } = useCompany();
   const [aiOpen, setAiOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
-  const { stalled, elapsedMs, reloads, diagnostic, retry } = useShellStall(accessStatus, loadingStage, connection);
+  const waiting = accessStatus === "loading" || accessStatus === "convexUnauthenticated" || accessStatus === "profileMissing";
+  const { stalled, retry } = useShellStall(waiting, loadingStage === "convex-auth");
   const clockNow = useMinuteNow();
   const canUseFleet = Boolean(active?.capabilities.includes("fleet:view"));
   const fleetAlerts = useQuery(
@@ -706,14 +647,10 @@ function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; 
     if (accessStatus === "signedOut") router.replace(`/sign-in?redirect_url=${encodeURIComponent(path)}`);
   }, [accessStatus, path, router]);
 
-  // A navigation can complete before the drawer's close handler runs (e.g. a
-  // route push from another control); never leave the drawer over a new page.
   useEffect(() => {
     setNavOpen(false);
   }, [path]);
 
-  // The drawer is hidden by layout at md; close it so a rotation or resize does
-  // not leave an invisible dialog holding focus and the scroll lock.
   useEffect(() => {
     const wide = window.matchMedia("(min-width: 768px)");
     const onChange = () => {
@@ -731,16 +668,7 @@ function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; 
   if (accessStatus === "loading") {
     if (stalled) {
       return (
-        <StallCard
-          accessStatus={accessStatus}
-          stage={loadingStage}
-          elapsedMs={elapsedMs}
-          reloads={reloads}
-          connection={connection}
-          email={email}
-          onRetry={retry}
-          diagnostic={diagnostic!}
-        />
+        <StallCard accessStatus={accessStatus} stage={loadingStage} email={email} onRetry={retry} />
       );
     }
     return (
@@ -759,16 +687,7 @@ function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; 
   if (accessStatus === "convexUnauthenticated" || accessStatus === "profileMissing") {
     if (stalled) {
       return (
-        <StallCard
-          accessStatus={accessStatus}
-          stage={loadingStage}
-          elapsedMs={elapsedMs}
-          reloads={reloads}
-          connection={connection}
-          email={email}
-          onRetry={retry}
-          diagnostic={diagnostic!}
-        />
+        <StallCard accessStatus={accessStatus} stage={loadingStage} email={email} onRetry={retry} />
       );
     }
     return (
@@ -873,11 +792,6 @@ function ShellInner({ children, isPlatformAdmin }: { children: React.ReactNode; 
   );
 }
 
-/**
- * Owns the single command-palette instance and its global Ctrl/Cmd+K shortcut.
- * Both shell layouts mount an AccountCompanyMenu, so the dialog lives here to
- * avoid stacked duplicates.
- */
 function ShellSearch({ children }: { children: React.ReactNode }) {
   const { companies, activeCompanyId, setActiveCompanyId, active } = useCompany();
   const [open, setOpen] = useState(false);
