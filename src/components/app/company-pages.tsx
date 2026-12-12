@@ -34,14 +34,13 @@ import {
 } from "lucide-react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { DragDropProvider, useDroppable } from "@dnd-kit/react";
 import type { DragEndEvent } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { useCompany } from "@/components/app/company-context";
-import { DETAIL_DRAWER_CLOSE_MS } from "@/components/app/detail-drawer-motion";
 import { TaskCellPopover } from "@/components/app/task-cell-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -194,7 +193,7 @@ function SelectField<T extends string>({
       disabled={disabled}
       onChange={(event) => onChange(event.target.value as T)}
       className={cn(
-        "h-8 w-full rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2 text-[13px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] duration-150 hover:border-[var(--hairline-strong)] focus:border-[var(--focus-ring)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus-ring)_14%,transparent)] disabled:opacity-50",
+        "h-8 w-full rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2 text-[13px] text-[var(--ink)] outline-none transition-[border-color] duration-150 hover:border-[var(--hairline-strong)] focus:border-[var(--focus-ring)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus-ring)_14%,transparent)] disabled:opacity-50",
         className,
       )}
     >
@@ -712,11 +711,11 @@ function HolidayDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={false}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -1306,11 +1305,11 @@ function EditMemberNameDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -1682,11 +1681,11 @@ function RoleDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(720px,94dvh)] w-[min(680px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(720px,94dvh)] w-[min(680px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -1991,11 +1990,11 @@ function InviteDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(560px,94dvh)] w-[min(480px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(560px,94dvh)] w-[min(480px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -2133,7 +2132,7 @@ function PermissionMultiSelectPopover<T extends string>({
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [rect, setRect] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [rect, setRect] = useState<{ top: number; left: number; width: number; side: "top" | "bottom" } | null>(null);
   const selectedSet = new Set(selected);
 
   function measure() {
@@ -2143,8 +2142,9 @@ function PermissionMultiSelectPopover<T extends string>({
     const left = Math.min(Math.max(12, bounds.left), Math.max(12, window.innerWidth - width - 12));
     const below = bounds.bottom + 6;
     const above = Math.max(12, bounds.top - 326);
-    const top = below + 326 > window.innerHeight && bounds.top > 326 ? above : Math.min(below, Math.max(12, window.innerHeight - 120));
-    setRect({ top, left, width });
+    const flipped = below + 326 > window.innerHeight && bounds.top > 326;
+    const top = flipped ? above : Math.min(below, Math.max(12, window.innerHeight - 120));
+    setRect({ top, left, width, side: flipped ? "top" : "bottom" });
   }
 
   useEffect(() => {
@@ -2180,7 +2180,7 @@ function PermissionMultiSelectPopover<T extends string>({
       {open && rect && (
         <>
           <button type="button" aria-label="Close menu" className="task-cell-popover-backdrop" onClick={(event) => { event.stopPropagation(); setOpen(false); }} />
-          <div className="task-cell-popover task-cell-popover-scroll" style={{ top: rect.top, left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+          <div className="task-cell-popover task-cell-popover-scroll" data-side={rect.side} style={{ top: rect.top, left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
             <div className="task-cell-popover-header">{header}</div>
             <div className="task-cell-popover-body">
               {options.length === 0 ? (
@@ -2229,8 +2229,7 @@ function MemberAccessDialog({
   canManageUsers: boolean;
 }) {
   const reduceMotion = useReducedMotion();
-  const [closing, setClosing] = useState(false);
-  const closeTimerRef = useRef<number | null>(null);
+  const [lastUser, setLastUser] = useState<UserRow | undefined>(user);
   const [draft, setDraft] = useState<AccessDraft>(() =>
     user
       ? draftFromUser(user)
@@ -2242,19 +2241,14 @@ function MemberAccessDialog({
 
   useEffect(() => {
     if (open && user) {
+      setLastUser(user);
       setDraft(draftFromUser(user));
       setError(null);
-      setClosing(false);
     }
   }, [open, user]);
 
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
-    };
-  }, []);
-
-  if (!user) return null;
+  const activeUser = user ?? lastUser;
+  if (!activeUser) return null;
 
   const branches = data.branches.map((branch) => ({ id: branch._id, label: branch.name }));
   const selectedBranchIds = new Set(draft.branchIds);
@@ -2266,7 +2260,7 @@ function MemberAccessDialog({
       helper: data.branches.find((branch) => branch._id === department.branchId)?.name,
     }));
   const people = data.users
-    .filter((row) => row.membership._id !== user.membership._id)
+    .filter((row) => row.membership._id !== activeUser.membership._id)
     .map((row) => ({ id: row.membership._id, label: row.user.name || row.user.email, helper: row.membership.role }));
   const roleNames = new Set(data.roles.map((role) => role.name));
   roleNames.add(draft.role);
@@ -2290,17 +2284,6 @@ function MemberAccessDialog({
     .filter((name): name is string => Boolean(name));
   const branchText = branchNames.length === 0 ? "No branch" : branchNames.length === 1 ? branchNames[0] : `${branchNames.length} branches`;
   const departmentText = draft.branchIds.length === 0 ? "Select branch first" : departmentNames.length === 0 ? "No department" : departmentNames.length === 1 ? departmentNames[0] : `${departmentNames.length} departments`;
-
-  function closeAccess() {
-    if (closing) return;
-    setClosing(true);
-    if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      onOpenChange(false);
-      setClosing(false);
-    }, DETAIL_DRAWER_CLOSE_MS);
-  }
 
   function queueSave(enabled: boolean, run: (currentUser: UserRow) => Promise<void>, message: string) {
     if (!enabled || !user) return;
@@ -2352,42 +2335,61 @@ function MemberAccessDialog({
     });
   }
 
+  const drawerHidden = reduceMotion
+    ? { opacity: 0, pointerEvents: "none" as const }
+    : { transform: "translateX(32px)", opacity: 0, pointerEvents: "none" as const };
+  const drawerVisible = reduceMotion
+    ? { opacity: 1, pointerEvents: "auto" as const }
+    : { transform: "translateX(0px)", opacity: 1, pointerEvents: "auto" as const, transitionEnd: { transform: "none" } };
+
   return (
-    <Dialog.Root open={open} onOpenChange={(nextOpen) => { if (nextOpen) onOpenChange(true); else closeAccess(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-transparent" />
-        <Dialog.Content
-          asChild
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onInteractOutside={(e) => e.preventDefault()}
-        >
-          <motion.aside
-            className="task-drawer !fixed"
-            initial={reduceMotion ? { opacity: 0 } : { x: 32, opacity: 0 }}
-            animate={closing ? (reduceMotion ? { opacity: 0 } : { x: 32, opacity: 0 }) : (reduceMotion ? { opacity: 1 } : { x: 0, opacity: 1 })}
-            transition={reduceMotion ? { duration: 0.1 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-          >
-            <div className="task-drawer-inner">
-              <div className="mx-auto flex min-h-full w-full max-w-[560px] flex-col px-6 py-7 md:px-9 md:py-8">
-                <div className="peek-bar -mt-7 -mx-6 px-2 md:-mt-8 md:-mx-9 md:px-3">
-                  <button type="button" className="task-icon-btn" aria-label="Close access settings" onClick={closeAccess}>
-                    <ChevronsRight className="h-5 w-5" />
-                  </button>
-                </div>
-
-                <div className="pt-6">
-                  <Dialog.Title className="text-[26px] font-bold leading-tight tracking-[-0.025em] text-[var(--ink)]">Access</Dialog.Title>
-                  <Dialog.Description className="sr-only">Manage role, team placement, and managed scope for {user.user.name || user.user.email}</Dialog.Description>
-                </div>
-
-                <section className="task-section !mt-8">
-                  <div className="prop-list">
-                    <div className="prop-row">
-                      <span className="prop-label"><UserCog className="h-3.5 w-3.5" />Role</span>
-                      <div className="prop-value">
-                        <PeopleCellMenu value={draft.role} options={roleOptions} onChange={updateRole} ariaLabel={`Change role for ${user.user.name || user.user.email}`} disabled={!canManageRoles} renderValue={(option) => <Badge tone={roleBadgeTone(option?.value ?? draft.role)}>{option?.label ?? draft.role}</Badge>} />
-                      </div>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <AnimatePresence>
+        {open && (
+          <Dialog.Portal key="member-access-portal" forceMount>
+            <Dialog.Overlay asChild forceMount>
+              <motion.div
+                className="fixed inset-0 z-40 bg-transparent"
+                initial={{ opacity: 0, pointerEvents: "none" }}
+                animate={{ opacity: 1, pointerEvents: "auto" }}
+                exit={{ opacity: 0, pointerEvents: "none" }}
+                transition={{ duration: 0.12 }}
+              />
+            </Dialog.Overlay>
+            <Dialog.Content
+              asChild
+              forceMount
+              onPointerDownOutside={(e) => e.preventDefault()}
+              onInteractOutside={(e) => e.preventDefault()}
+            >
+              <motion.aside
+                className="task-drawer !fixed"
+                initial={drawerHidden}
+                animate={drawerVisible}
+                exit={drawerHidden}
+                transition={reduceMotion ? { duration: 0.12 } : { duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
+              >
+                <div className="task-drawer-inner">
+                  <div className="mx-auto flex min-h-full w-full max-w-[560px] flex-col px-6 py-7 md:px-9 md:py-8">
+                    <div className="peek-bar -mt-7 -mx-6 px-2 md:-mt-8 md:-mx-9 md:px-3">
+                      <button type="button" className="task-icon-btn" aria-label="Close access settings" onClick={() => onOpenChange(false)}>
+                        <ChevronsRight className="h-5 w-5" />
+                      </button>
                     </div>
+
+                    <div className="pt-6">
+                      <Dialog.Title className="text-[26px] font-bold leading-tight tracking-[-0.025em] text-[var(--ink)]">Access</Dialog.Title>
+                      <Dialog.Description className="sr-only">Manage role, team placement, and managed scope for {activeUser.user.name || activeUser.user.email}</Dialog.Description>
+                    </div>
+
+                    <section className="task-section !mt-8">
+                      <div className="prop-list">
+                        <div className="prop-row">
+                          <span className="prop-label"><UserCog className="h-3.5 w-3.5" />Role</span>
+                          <div className="prop-value">
+                            <PeopleCellMenu value={draft.role} options={roleOptions} onChange={updateRole} ariaLabel={`Change role for ${activeUser.user.name || activeUser.user.email}`} disabled={!canManageRoles} renderValue={(option) => <Badge tone={roleBadgeTone(option?.value ?? draft.role)}>{option?.label ?? draft.role}</Badge>} />
+                          </div>
+                        </div>
                     <div className="prop-row">
                       <span className="prop-label"><Building2 className="h-3.5 w-3.5" />Branch</span>
                       <div className="prop-value truncate">
@@ -2442,9 +2444,11 @@ function MemberAccessDialog({
                 )}
               </div>
             </div>
-          </motion.aside>
-        </Dialog.Content>
-      </Dialog.Portal>
+              </motion.aside>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
+      </AnimatePresence>
     </Dialog.Root>
   );
 }

@@ -82,12 +82,12 @@ export function FleetDialogFrame({
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
           className={cn(
-            "fixed inset-x-0 bottom-0 top-auto z-50 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]",
+            "motion-dialog-panel motion-sheet-mobile fixed inset-x-0 bottom-0 top-auto z-50 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]",
             "sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl",
             wide ? "sm:w-[min(620px,calc(100vw-24px))]" : "sm:w-[min(540px,calc(100vw-24px))]",
           )}
@@ -2158,8 +2158,8 @@ export function ConfirmDialog({
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(400px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-5 text-[var(--ink)] shadow-[var(--shadow-popover)]">
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-50 bg-black/40" />
+        <Dialog.Content className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 w-[min(400px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-5 text-[var(--ink)] shadow-[var(--shadow-popover)]">
           <Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-[var(--ink-muted)]">{description}</Dialog.Description>
           {error && <p className="alert-error mt-3 rounded-md p-2 text-sm" role="alert">{error}</p>}
@@ -2225,8 +2225,8 @@ export function PhotoLightbox({
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[92dvh] w-[min(720px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]">
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-50 bg-black/70" />
+        <Dialog.Content className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[92dvh] w-[min(720px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]">
           <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] px-4 py-2.5">
             <Dialog.Title className="min-w-0 truncate text-sm font-medium text-[var(--ink)]">{label}</Dialog.Title>
             <Dialog.Close asChild>

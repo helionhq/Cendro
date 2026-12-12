@@ -34,7 +34,7 @@ export function TaskCellPopover({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<{ top: number; bottom: number; left: number; width: number } | null>(null);
-  const [top, setTop] = useState<number | null>(null);
+  const [placement, setPlacement] = useState<{ top: number; side: "top" | "bottom" } | null>(null);
 
   const measure = useCallback(() => {
     const bounds = triggerRef.current?.getBoundingClientRect();
@@ -70,7 +70,8 @@ export function TaskCellPopover({
       const height = panel.offsetHeight;
       const desired = showHeader ? anchor.top : anchor.bottom + 4;
       const flipped = showHeader ? window.innerHeight - VIEWPORT_MARGIN - height : anchor.top - 4 - height;
-      setTop(cellPopoverTop({ desired, flipped, panelHeight: height, viewportHeight: window.innerHeight, margin: VIEWPORT_MARGIN }));
+      const nextTop = cellPopoverTop({ desired, flipped, panelHeight: height, viewportHeight: window.innerHeight, margin: VIEWPORT_MARGIN });
+      setPlacement({ top: nextTop, side: nextTop < desired ? "top" : "bottom" });
     }
     update();
     const observer = new ResizeObserver(update);
@@ -96,7 +97,7 @@ export function TaskCellPopover({
       {open && rect && (
         <>
           <button type="button" aria-label="Close menu" className="task-cell-popover-backdrop" onClick={(event) => { event.stopPropagation(); onOpenChange(false); }} />
-          <div ref={panelRef} className={cn("task-cell-popover", panelClassName)} style={{ top: top ?? (showHeader ? rect.top : rect.bottom + 4), left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+          <div ref={panelRef} className={cn("task-cell-popover", panelClassName)} data-side={placement?.side ?? "bottom"} style={{ top: placement?.top ?? (showHeader ? rect.top : rect.bottom + 4), left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
             {showHeader && <div className="task-cell-popover-header">{header}</div>}
             <div className="task-cell-popover-body">{children}</div>
           </div>

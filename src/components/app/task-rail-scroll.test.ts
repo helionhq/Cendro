@@ -189,6 +189,29 @@ describe("task-rail-scroll pure helpers", () => {
     scrollRail(rail, "left");
     expect(rail.scrollLeft).toBe(100);
   });
+
+  test("scrollRail uses instant behavior when prefers-reduced-motion matches", () => {
+    const behaviors: (string | undefined)[] = [];
+    const rail = createMockElement("div");
+    rail.clientWidth = 300;
+    rail.scrollLeft = 0;
+    rail.scrollBy = (options: { left?: number; behavior?: string }) => {
+      behaviors.push(options.behavior);
+      if (options.left !== undefined) rail.scrollLeft += options.left;
+    };
+
+    const previousMatchMedia = (globalThis as any).window.matchMedia;
+    (globalThis as any).window.matchMedia = (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+    });
+    try {
+      scrollRail(rail, "right");
+    } finally {
+      (globalThis as any).window.matchMedia = previousMatchMedia;
+    }
+
+    expect(behaviors).toEqual(["instant"]);
+  });
 });
 
 describe("useTaskRailAutoScroll hook", () => {

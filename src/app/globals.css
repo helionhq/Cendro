@@ -59,6 +59,14 @@
   --assistant-orb-hover: #fbfbfb;
   --assistant-orb-border: rgba(31, 32, 32, 0.14);
   --assistant-orb-shadow: 0 3px 10px rgba(30, 28, 24, 0.10), 0 1px 2px rgba(30, 28, 24, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-press: 160ms;
+  --duration-tooltip: 125ms;
+  --duration-popover: 180ms;
+  --duration-modal: 220ms;
+  --duration-drawer: 260ms;
 }
 
 [data-theme="dark"] {
@@ -282,7 +290,6 @@ button:disabled { cursor: not-allowed; }
   font-size: 13px;
   vertical-align: middle;
   background: transparent;
-  transition: background-color 0.12s ease;
 }
 .task-table td:last-child {
   border-right: 0;
@@ -342,7 +349,7 @@ button:disabled { cursor: not-allowed; }
    that close the gap slide through this slot instead of over a dimmed copy of it. */
 .task-table tbody tr[data-dragging="true"] { visibility: hidden; }
 .task-table tbody tr[data-list-item-id]:not([data-dragging="true"]),
-.task-list-rail-row { transition: transform 0.15s ease; }
+.task-list-rail-row { transition: transform 150ms var(--ease-out); }
 .task-drag-overlay { pointer-events: none; z-index: 60; }
 .task-drag-overlay-table,
 .task-drag-overlay-table td { background: var(--surface); }
@@ -427,7 +434,8 @@ button:disabled { cursor: not-allowed; }
   position: absolute;
   left: 50%;
   bottom: calc(100% + 7px);
-  transform: translateX(-50%);
+  transform-origin: bottom center;
+  transform: translateX(-50%) scale(0.97);
   border-radius: 5px;
   background: #252525;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.14);
@@ -439,11 +447,13 @@ button:disabled { cursor: not-allowed; }
   opacity: 0;
   padding: 7px 8px;
   pointer-events: none;
-  transition: opacity 0.1s ease;
+  transition: opacity var(--duration-tooltip) var(--ease-out), transform var(--duration-tooltip) var(--ease-out);
   white-space: nowrap;
 }
-.task-title-open:hover::before,
-.task-title-open:focus-visible::before { opacity: 1; }
+.task-title-open:focus-visible::before { opacity: 1; transform: translateX(-50%) scale(1); }
+@media (hover: hover) and (pointer: fine) {
+  .task-title-open:hover::before { opacity: 1; transform: translateX(-50%) scale(1); }
+}
 /* The tooltip's fixed dark fill blends into dark surfaces; a hairline edge keeps it distinct. */
 [data-theme="dark"] .task-title-open::before { border: 1px solid var(--hairline-strong); }
 .task-table .col-meta { color: var(--ink-faint); white-space: nowrap; font-size: 12px; }
@@ -489,6 +499,17 @@ button:disabled { cursor: not-allowed; }
   border-radius: 7px;
   background: var(--surface);
   box-shadow: 0 18px 36px color-mix(in srgb, var(--shadow-cast) calc(13% * var(--shadow-strength)), transparent), 0 1px 2px color-mix(in srgb, var(--shadow-cast) calc(9% * var(--shadow-strength)), transparent);
+  transform-origin: top center;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+}
+.task-cell-popover[data-side="top"] { transform-origin: bottom center; }
+@starting-style {
+  .task-cell-popover {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 .task-cell-popover-header {
   display: flex;
@@ -619,6 +640,15 @@ button:disabled { cursor: not-allowed; }
   color: var(--ink-secondary);
   font-size: 13px;
   line-height: 1;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition: opacity var(--duration-press) var(--ease-out), transform var(--duration-press) var(--ease-out);
+}
+@starting-style {
+  .task-selection-pill {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
 }
 .task-selection-pill-count {
   display: inline-flex;
@@ -648,8 +678,9 @@ button:disabled { cursor: not-allowed; }
   background: transparent;
   padding: 0;
   color: var(--ink-secondary);
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, transform var(--duration-press) var(--ease-out);
 }
+.task-selection-pill-btn:active:not(:disabled) { transform: scale(0.97); }
 .task-selection-pill-btn:hover,
 .task-selection-pill-btn:focus-visible {
   background: var(--surface-hover);
@@ -672,7 +703,8 @@ button:disabled { cursor: not-allowed; }
   /* Below, not above: the pill rides up to the list pane's top edge on scroll,
      and an above-tooltip is clipped by the pane's overflow there. */
   top: calc(100% + 7px);
-  transform: translateX(-50%);
+  transform-origin: top center;
+  transform: translateX(-50%) scale(0.97);
   border-radius: 5px;
   background: #252525;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.14);
@@ -684,11 +716,13 @@ button:disabled { cursor: not-allowed; }
   opacity: 0;
   padding: 7px 8px;
   pointer-events: none;
-  transition: opacity 0.1s ease;
+  transition: opacity var(--duration-tooltip) var(--ease-out), transform var(--duration-tooltip) var(--ease-out);
   white-space: nowrap;
 }
-.task-selection-pill-btn[data-tooltip]:hover::before,
-.task-selection-pill-btn[data-tooltip]:focus-visible::before { opacity: 1; }
+.task-selection-pill-btn[data-tooltip]:focus-visible::before { opacity: 1; transform: translateX(-50%) scale(1); }
+@media (hover: hover) and (pointer: fine) {
+  .task-selection-pill-btn[data-tooltip]:hover::before { opacity: 1; transform: translateX(-50%) scale(1); }
+}
 /* The tooltip's fixed dark fill blends into dark surfaces; a hairline edge keeps it distinct. */
 [data-theme="dark"] .task-selection-pill-btn[data-tooltip]::before { border: 1px solid var(--hairline-strong); }
 .task-selection-error {
@@ -799,11 +833,13 @@ button:disabled { cursor: not-allowed; }
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  transition: filter 0.12s ease, background-color 0.12s ease;
+  transition: filter 0.12s ease, background-color 0.12s ease, transform var(--duration-press) var(--ease-out);
 }
 .task-pill[data-interactive="true"] { cursor: pointer; }
-.task-pill[data-interactive="true"]:hover { filter: brightness(0.95); }
-.task-pill[data-interactive="true"]:active { filter: brightness(0.9); }
+@media (hover: hover) and (pointer: fine) {
+  .task-pill[data-interactive="true"]:hover { filter: brightness(0.95); }
+}
+.task-pill[data-interactive="true"]:active { filter: brightness(0.9); transform: scale(0.97); }
 .sop-scope-pill {
   display: inline-flex;
   align-items: center;
@@ -844,9 +880,10 @@ button:disabled { cursor: not-allowed; }
   width: 32px;
   border-radius: 6px;
   color: var(--ink-muted);
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, transform var(--duration-press) var(--ease-out);
 }
 .task-icon-btn:hover { background: var(--surface-hover); color: var(--ink); }
+.task-icon-btn:active:not(:disabled) { transform: scale(0.97); }
 .task-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Peek / full-page floating action bar */
@@ -1045,6 +1082,16 @@ button:disabled { cursor: not-allowed; }
   background: color-mix(in srgb, var(--surface) 96%, white);
   padding: 3px;
   box-shadow: 0 10px 24px color-mix(in srgb, var(--shadow-cast) calc(12% * var(--shadow-strength)), transparent), 0 1px 2px color-mix(in srgb, var(--shadow-cast) calc(8% * var(--shadow-strength)), transparent);
+  transform-origin: bottom center;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--duration-tooltip) var(--ease-out), transform var(--duration-tooltip) var(--ease-out);
+}
+@starting-style {
+  .sop-rich-toolbar {
+    opacity: 0;
+    transform: scale(0.96);
+  }
 }
 .sop-rich-toolbar-btn {
   display: inline-grid;
@@ -1088,6 +1135,111 @@ button:disabled { cursor: not-allowed; }
   background: var(--surface);
   padding: 5px;
   box-shadow: var(--shadow-popover);
+}
+@layer components {
+  .motion-popover,
+  .task-menu {
+    transform-origin: var(
+      --radix-dropdown-menu-content-transform-origin,
+      var(
+        --radix-popover-content-transform-origin,
+        var(--radix-select-content-transform-origin, top center)
+      )
+    );
+    opacity: 1;
+    transform: scale(1);
+    transition: opacity var(--duration-popover) var(--ease-out), transform var(--duration-popover) var(--ease-out);
+  }
+  @starting-style {
+    .motion-popover,
+    .task-menu {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+
+  .motion-dialog-backdrop {
+    opacity: 1;
+    transition: opacity var(--duration-modal) var(--ease-out);
+  }
+  @starting-style {
+    .motion-dialog-backdrop {
+      opacity: 0;
+    }
+  }
+
+  .motion-dialog-panel {
+    transform-origin: center;
+    opacity: 1;
+    transform: scale(1);
+    transition: opacity var(--duration-modal) var(--ease-out), transform var(--duration-modal) var(--ease-out);
+  }
+  @starting-style {
+    .motion-dialog-panel {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+  @media (max-width: 639px) {
+    .motion-sheet-mobile {
+      opacity: 1;
+      transform: translateY(0);
+      transition: transform var(--duration-drawer) var(--ease-drawer);
+    }
+    @starting-style {
+      .motion-sheet-mobile {
+        opacity: 1;
+        transform: translateY(100%);
+      }
+    }
+  }
+
+  .motion-nav-drawer {
+    transform: translateX(0);
+    transition: transform var(--duration-drawer) var(--ease-drawer);
+  }
+  @starting-style {
+    .motion-nav-drawer {
+      transform: translateX(-100%);
+    }
+  }
+
+  .motion-ai-panel {
+    opacity: 1;
+    transform: translateX(0);
+    transition: opacity var(--duration-modal) var(--ease-out), transform var(--duration-drawer) var(--ease-drawer);
+  }
+  @starting-style {
+    .motion-ai-panel {
+      opacity: 0;
+      transform: translateX(20px);
+    }
+  }
+  @media (max-width: 767px) {
+    @starting-style {
+      .motion-ai-panel {
+        opacity: 1;
+        transform: translateX(100%);
+      }
+    }
+  }
+
+  .motion-toast-top,
+  .motion-toast-bottom {
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 400ms ease, transform 400ms ease;
+  }
+  @starting-style {
+    .motion-toast-top {
+      opacity: 0;
+      transform: translateY(-100%);
+    }
+    .motion-toast-bottom {
+      opacity: 0;
+      transform: translateY(100%);
+    }
+  }
 }
 .task-menu-item {
   display: flex;
@@ -1145,9 +1297,10 @@ button:disabled { cursor: not-allowed; }
   color: var(--ink-secondary);
   font-size: 12.5px;
   white-space: nowrap;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform var(--duration-press) var(--ease-out);
 }
 .filter-chip:hover { background: var(--surface-muted); color: var(--ink); }
+.filter-chip:active:not(:disabled) { transform: scale(0.97); }
 .filter-chip[data-active="true"] {
   border-color: color-mix(in srgb, var(--primary) 35%, var(--hairline));
   color: var(--ink);
@@ -1178,17 +1331,17 @@ button:disabled { cursor: not-allowed; }
   color: var(--ink);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14), 0 0 1px rgba(0, 0, 0, 0.1);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, transform var(--duration-press) var(--ease-out);
 }
-.task-rail-arrow:hover {
-  background: var(--surface-hover);
-  color: var(--ink);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.2), 0 0 1px rgba(0, 0, 0, 0.12);
-  transform: translateY(-50%) scale(1.1);
+@media (hover: hover) and (pointer: fine) {
+  .task-rail-arrow:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
 }
 .task-rail-arrow:active {
   background: var(--surface-pressed);
-  transform: translateY(-50%) scale(0.95);
+  transform: translateY(-50%) scale(0.96);
 }
 .task-rail-arrow:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -1246,7 +1399,7 @@ button:disabled { cursor: not-allowed; }
   color: var(--ink-muted);
   font-size: 14px;
   font-weight: 600;
-  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .task-view-button:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
 .task-view-button[data-active="true"] {
@@ -1289,7 +1442,6 @@ button:disabled { cursor: not-allowed; }
   width: 30px;
   overflow: hidden;
   border-radius: 7px;
-  transition: width 0.18s ease;
 }
 .task-search-control[data-open="true"] { width: min(240px, 46vw); }
 .task-search-input {
@@ -1298,7 +1450,7 @@ button:disabled { cursor: not-allowed; }
   padding-right: 10px;
   font-size: 13px;
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--duration-tooltip) var(--ease-out);
 }
 .task-search-control[data-open="true"] .task-search-input { opacity: 1; }
 .task-search-button {
@@ -1379,7 +1531,7 @@ button:disabled { cursor: not-allowed; }
   font-size: 13px;
   font-weight: 500;
   text-align: left;
-  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
   cursor: pointer;
   outline: none;
 }
@@ -1495,7 +1647,7 @@ button:disabled { cursor: not-allowed; }
   border-radius: 6px;
   background: var(--surface);
   padding-right: 4px;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: border-color 0.12s ease;
 }
 .company-name-field:focus-within {
   border-color: var(--focus-ring);
@@ -1613,7 +1765,7 @@ button:disabled { cursor: not-allowed; }
   min-height: 8px;
   margin: 1px 0;
   border-radius: 6px;
-  transition: background-color 0.12s ease, min-height 0.12s ease;
+  transition: background-color 0.12s ease;
 }
 .structure-dropzone.is-drop-target {
   min-height: 28px;
@@ -1783,5 +1935,53 @@ button:disabled { cursor: not-allowed; }
     width: 24px;
     height: 16px;
     flex-basis: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-view-toggle { scroll-behavior: auto; }
+  .task-table tbody tr[data-list-item-id]:not([data-dragging="true"]),
+  .task-list-rail-row { transition: none; }
+
+  .task-rail-arrow:active { transform: translateY(-50%); }
+  .task-pill[data-interactive="true"]:active,
+  .task-icon-btn:active:not(:disabled),
+  .task-selection-pill-btn:active:not(:disabled),
+  .filter-chip:active:not(:disabled) { transform: none; }
+
+  .task-title-open::before,
+  .task-selection-pill-btn[data-tooltip]::before {
+    transform: translateX(-50%);
+    transition: opacity var(--duration-tooltip) ease;
+  }
+
+  .motion-popover,
+  .task-menu,
+  .task-cell-popover,
+  .motion-dialog-panel,
+  .motion-sheet-mobile,
+  .motion-nav-drawer,
+  .motion-ai-panel,
+  .task-selection-pill,
+  .sop-rich-toolbar,
+  .motion-toast-top,
+  .motion-toast-bottom {
+    transition: opacity var(--duration-tooltip) ease;
+  }
+  @starting-style {
+    .motion-popover,
+    .task-menu,
+    .task-cell-popover,
+    .motion-dialog-panel,
+    .motion-sheet-mobile,
+    .motion-nav-drawer,
+    .motion-ai-panel,
+    .task-selection-pill,
+    .sop-rich-toolbar,
+    .motion-toast-top,
+    .motion-toast-bottom {
+      opacity: 0;
+      transform: none;
+    }
   }
 }

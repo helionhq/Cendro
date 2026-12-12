@@ -402,7 +402,7 @@ export function ListDragRailRow({
 }
 
 const DROP_ANIMATION_DURATION = 150;
-const DROP_ANIMATION_EASING = "ease";
+const DROP_ANIMATION_EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
 const DROPPING_ATTRIBUTE = "data-dnd-dropping";
 
 export function ListDragOverlay({ table, dropAnimation }: { table: HTMLTableElement | null; dropAnimation: DropAnimationFunction }) {

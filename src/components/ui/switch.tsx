@@ -27,8 +27,8 @@ export function Switch({
       onClick={() => onCheckedChange(!checked)}
       className={cn("inline-flex items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-60", className)}
     >
-      <span className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors", checked ? "bg-[var(--primary)]" : "bg-[var(--surface-pressed)]")}>
-        <span className={cn("absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform", checked ? "translate-x-[18px]" : "translate-x-0.5")} />
+      <span className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors duration-[var(--duration-press)] ease-[var(--ease-out)]", checked ? "bg-[var(--primary)]" : "bg-[var(--surface-pressed)]")}>
+        <span className={cn("absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-[var(--duration-press)] ease-[var(--ease-out)] motion-reduce:transition-none", checked ? "translate-x-[18px]" : "translate-x-0.5")} />
       </span>
       {children}
     </button>
