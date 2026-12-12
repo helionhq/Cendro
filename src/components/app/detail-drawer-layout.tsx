@@ -28,7 +28,7 @@ export function DetailDrawerLayout({
   list,
 }: {
   base: string;
-  children: React.ReactNode;
+  children?: React.ReactNode;
   detailId?: string;
   drawerKey: string;
   label: string;
@@ -37,8 +37,12 @@ export function DetailDrawerLayout({
   const isDetail = Boolean(detailId);
   const reduceMotion = useReducedMotion();
   const { closing, close } = useDetailDrawerClose(base, isDetail, detailId ?? null);
-  const hidden = reduceMotion ? { opacity: 0 } : { transform: "translateX(32px)", opacity: 0 };
-  const visible = reduceMotion ? { opacity: 1 } : { transform: "translateX(0px)", opacity: 1 };
+  const hidden = reduceMotion
+    ? { opacity: 0, pointerEvents: "none" as const }
+    : { transform: "translateX(32px)", opacity: 0, pointerEvents: "none" as const };
+  const visible = reduceMotion
+    ? { opacity: 1, pointerEvents: "auto" as const }
+    : { transform: "translateX(0px)", opacity: 1, pointerEvents: "auto" as const, transitionEnd: { transform: "none" } };
   const wide = useWideViewport();
   const showList = !isDetail || wide;
 
@@ -57,10 +61,9 @@ export function DetailDrawerLayout({
           <motion.div
             key={drawerKey}
             className="task-drawer"
-            style={closing ? { pointerEvents: "none" } : undefined}
             initial={hidden}
             animate={closing ? hidden : visible}
-            exit={{ ...hidden, pointerEvents: "none" }}
+            exit={hidden}
             transition={reduceMotion ? { duration: 0.12 } : { duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
           >
             <div className="task-drawer-inner">

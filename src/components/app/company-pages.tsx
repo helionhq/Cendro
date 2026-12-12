@@ -2335,8 +2335,12 @@ function MemberAccessDialog({
     });
   }
 
-  const drawerHidden = reduceMotion ? { opacity: 0 } : { transform: "translateX(32px)", opacity: 0 };
-  const drawerVisible = reduceMotion ? { opacity: 1 } : { transform: "translateX(0px)", opacity: 1 };
+  const drawerHidden = reduceMotion
+    ? { opacity: 0, pointerEvents: "none" as const }
+    : { transform: "translateX(32px)", opacity: 0, pointerEvents: "none" as const };
+  const drawerVisible = reduceMotion
+    ? { opacity: 1, pointerEvents: "auto" as const }
+    : { transform: "translateX(0px)", opacity: 1, pointerEvents: "auto" as const, transitionEnd: { transform: "none" } };
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -2346,8 +2350,8 @@ function MemberAccessDialog({
             <Dialog.Overlay asChild forceMount>
               <motion.div
                 className="fixed inset-0 z-40 bg-transparent"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
+                initial={{ opacity: 0, pointerEvents: "none" }}
+                animate={{ opacity: 1, pointerEvents: "auto" }}
                 exit={{ opacity: 0, pointerEvents: "none" }}
                 transition={{ duration: 0.12 }}
               />
@@ -2362,7 +2366,7 @@ function MemberAccessDialog({
                 className="task-drawer !fixed"
                 initial={drawerHidden}
                 animate={drawerVisible}
-                exit={{ ...drawerHidden, pointerEvents: "none" }}
+                exit={drawerHidden}
                 transition={reduceMotion ? { duration: 0.12 } : { duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
               >
                 <div className="task-drawer-inner">
