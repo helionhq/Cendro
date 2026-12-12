@@ -1373,8 +1373,8 @@ function DatePicker({ value, onChange, displayValue, compact = false }: { value:
       <div className="mt-3 border-t border-[var(--hairline)] py-2">
         <button type="button" role="switch" aria-checked={includeTime} className="flex w-full items-center justify-between rounded-md px-0 py-1.5 text-left text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink)]" onClick={() => toggleIncludeTime(!includeTime)}>
           <span>Include time</span>
-          <span className={cn("relative h-5 w-9 rounded-full transition-colors", includeTime ? "bg-[var(--primary)]" : "bg-[var(--surface-pressed)]")}>
-            <span className={cn("absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform", includeTime ? "translate-x-[18px]" : "translate-x-0.5")} />
+          <span className={cn("relative h-5 w-9 rounded-full transition-colors duration-[var(--duration-press)] ease-[var(--ease-out)]", includeTime ? "bg-[var(--primary)]" : "bg-[var(--surface-pressed)]")}>
+            <span className={cn("absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-[var(--duration-press)] ease-[var(--ease-out)] motion-reduce:transition-none", includeTime ? "translate-x-[18px]" : "translate-x-0.5")} />
           </span>
         </button>
       </div>
@@ -1614,12 +1614,12 @@ function EvidenceCompletionDialog({ kind, task, onOpenChange, onComplete }: { ki
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" data-interactive="true" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" data-interactive="true" />
         <Dialog.Content
           data-interactive="true"
           onPointerDownOutside={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(680px,92dvh)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(680px,92dvh)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-6 py-4">
             <Dialog.Title className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--ink)]">Add completion evidence</Dialog.Title>
@@ -1847,11 +1847,11 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
   return (
     <Dialog.Root open={open} onOpenChange={reset}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(760px,92dvh)] w-[min(560px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(760px,92dvh)] w-[min(560px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-6 py-4">
             <Dialog.Title className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--ink)]">{mode === "create" ? `New ${kind === "jd" ? "JD " : ""}task` : `Edit ${kind === "jd" ? "JD " : ""}task`}</Dialog.Title>

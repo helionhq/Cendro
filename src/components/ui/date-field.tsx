@@ -152,7 +152,7 @@ export function DateField({
         <Popover.Content
           align="start"
           sideOffset={4}
-          className="z-50 w-[268px] rounded-[10px] border border-[var(--hairline)] bg-[var(--surface)] p-2.5 shadow-[var(--shadow-popover)]"
+          className="motion-popover z-50 w-[268px] rounded-[10px] border border-[var(--hairline)] bg-[var(--surface)] p-2.5 shadow-[var(--shadow-popover)]"
           onClick={(event) => event.stopPropagation()}
           onOpenAutoFocus={(event) => {
             event.preventDefault();

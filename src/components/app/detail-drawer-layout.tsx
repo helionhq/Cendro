@@ -37,7 +37,8 @@ export function DetailDrawerLayout({
   const isDetail = Boolean(detailId);
   const reduceMotion = useReducedMotion();
   const { closing, close } = useDetailDrawerClose(base, isDetail, detailId ?? null);
-  const hidden = reduceMotion ? { opacity: 0 } : { x: 32, opacity: 0 };
+  const hidden = reduceMotion ? { opacity: 0 } : { transform: "translateX(32px)", opacity: 0 };
+  const visible = reduceMotion ? { opacity: 1 } : { transform: "translateX(0px)", opacity: 1 };
   const wide = useWideViewport();
   const showList = !isDetail || wide;
 
@@ -49,17 +50,18 @@ export function DetailDrawerLayout({
         </div>
       )}
 
-      {isDetail && <button type="button" aria-label={`Close ${label} details`} className="task-drawer-click-target hidden lg:block" onClick={() => close()} />}
+      {isDetail && !closing && <button type="button" aria-label={`Close ${label} details`} className="task-drawer-click-target hidden lg:block" onClick={() => close()} />}
 
       <AnimatePresence>
         {isDetail && (
           <motion.div
             key={drawerKey}
             className="task-drawer"
+            style={closing ? { pointerEvents: "none" } : undefined}
             initial={hidden}
-            animate={closing ? hidden : reduceMotion ? { opacity: 1 } : { x: 0, opacity: 1 }}
-            exit={hidden}
-            transition={reduceMotion ? { duration: 0.1 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            animate={closing ? hidden : visible}
+            exit={{ ...hidden, pointerEvents: "none" }}
+            transition={reduceMotion ? { duration: 0.12 } : { duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
           >
             <div className="task-drawer-inner">
               <div className="mx-auto w-full max-w-[560px] px-6 py-7 md:px-9 md:py-8">{children}</div>

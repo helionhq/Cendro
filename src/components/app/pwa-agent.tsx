@@ -108,14 +108,14 @@ export function PwaAgent() {
   return (
     <>
       {!online && (
-        <div role="status" className="fixed left-1/2 top-[calc(0.75rem+env(safe-area-inset-top))] z-[80] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface)] px-4 py-2 text-[13px] font-medium text-[var(--ink)] shadow-[var(--shadow-elevated)]">
+        <div role="status" className="motion-toast-top fixed left-1/2 top-[calc(0.75rem+env(safe-area-inset-top))] z-[80] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface)] px-4 py-2 text-[13px] font-medium text-[var(--ink)] shadow-[var(--shadow-elevated)]">
           <WifiOff className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
           <span>You&rsquo;re offline — reconnect to keep working</span>
         </div>
       )}
 
       {(installEvent || installHint) && (
-        <div className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 z-[80] w-[min(420px,calc(100vw-24px))] -translate-x-1/2">
+        <div className="motion-toast-bottom fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 z-[80] w-[min(420px,calc(100vw-24px))] -translate-x-1/2">
           <div className="flex items-center gap-3 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-3 shadow-[var(--shadow-elevated)]">
             <Download className="h-5 w-5 shrink-0 text-[var(--ink-muted)]" />
             <div className="min-w-0 flex-1">

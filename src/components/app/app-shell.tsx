@@ -133,8 +133,8 @@ function MobileNavDrawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/25 md:hidden" />
-        <Dialog.Content className="fixed inset-y-0 left-0 z-50 flex w-[min(300px,calc(100vw-64px))] flex-col border-r border-[var(--hairline)] bg-[var(--chrome)] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-2 pt-[calc(0.75rem+env(safe-area-inset-top))] text-[var(--ink)] shadow-[var(--shadow-popover)] md:hidden">
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-50 bg-black/25 md:hidden" />
+        <Dialog.Content className="motion-nav-drawer fixed inset-y-0 left-0 z-50 flex w-[min(300px,calc(100vw-64px))] flex-col border-r border-[var(--hairline)] bg-[var(--chrome)] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-2 pt-[calc(0.75rem+env(safe-area-inset-top))] text-[var(--ink)] shadow-[var(--shadow-popover)] md:hidden">
           <Dialog.Description className="sr-only">Primary navigation</Dialog.Description>
           <div className="flex shrink-0 items-center justify-between gap-2 pl-2">
             <Dialog.Title className="text-sm font-semibold uppercase tracking-[0.02em]">Cendro</Dialog.Title>
@@ -218,11 +218,11 @@ function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/25" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-50 bg-black/25" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-5 text-[var(--ink)] shadow-[var(--shadow-popover)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-5 text-[var(--ink)] shadow-[var(--shadow-popover)]"
         >
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -525,7 +525,7 @@ function AccountCompanyMenu() {
             </button>
           </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenu.Content align="start" sideOffset={7} className="z-50 w-76 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-2 shadow-[var(--shadow-popover)]">
+          <DropdownMenu.Content align="start" sideOffset={7} className="motion-popover z-50 w-76 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-2 shadow-[var(--shadow-popover)]">
             <div className="flex items-center gap-3 px-2 py-2">
               <div className="grid h-9 w-9 place-items-center overflow-hidden rounded-md bg-[var(--surface-pressed)] text-base font-medium text-[var(--ink-secondary)]">
                 {displayImage ? <span aria-hidden="true" className="h-full w-full bg-cover bg-center" style={{ backgroundImage: `url(${displayImage})` }} /> : initials(displayName)}
@@ -578,7 +578,7 @@ function AssistantOrb({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-[calc(1.25rem+env(safe-area-inset-right))] z-30 grid h-11 w-11 place-items-center rounded-full border border-[var(--assistant-orb-border)] bg-[var(--assistant-orb-bg)] text-zinc-950 shadow-[var(--assistant-orb-shadow)] transition hover:-translate-y-0.5 hover:bg-[var(--assistant-orb-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:translate-y-0 md:bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:right-[calc(1.5rem+env(safe-area-inset-right))]"
+      className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-[calc(1.25rem+env(safe-area-inset-right))] z-30 grid h-11 w-11 place-items-center rounded-full border border-[var(--assistant-orb-border)] bg-[var(--assistant-orb-bg)] text-zinc-950 shadow-[var(--assistant-orb-shadow)] transition-[background-color,scale] duration-[var(--duration-press)] ease-[var(--ease-out)] hover:bg-[var(--assistant-orb-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:scale-[0.97] motion-reduce:active:scale-100 md:bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:right-[calc(1.5rem+env(safe-area-inset-right))]"
       aria-label="Open AI assistant"
     >
       <svg aria-hidden="true" role="graphics-symbol" viewBox="0 0 20 20" className="h-[31px] w-[31px]" xmlns="http://www.w3.org/2000/svg">
