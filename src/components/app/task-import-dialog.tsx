@@ -4,6 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpDown,
   ChevronDown,
   Download,
@@ -12,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useConvex, useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { useRef, useState } from "react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -38,12 +40,27 @@ type ReviewRow = {
   include: boolean;
 };
 
+type PendingConfirm = {
+  fileName: string;
+  companyId: Id<"companies">;
+  companyName: string;
+  rows: ReviewRow[];
+  importKey: string;
+  previewId: Id<"taskImportPreviews">;
+};
+
 function taskKind(kind: PageKind): TaskImportKind {
   return kind === "jd" ? "jd" : "one_time";
 }
 
 function rowBlocksImport(row: ReviewRow) {
   return row.operation === "blocked" || row.errors.length > 0;
+}
+
+function importErrorMessage(err: unknown, fallback: string) {
+  if (err instanceof ConvexError && typeof err.data === "string") return err.data;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
 }
 
 export function TaskImportExportMenu({
@@ -67,6 +84,7 @@ export function TaskImportExportMenu({
 
   const [importBusy, setImportBusy] = useState(false);
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [fileName, setFileName] = useState("");
   const [rows, setRows] = useState<ReviewRow[]>([]);
 
@@ -101,7 +119,7 @@ export function TaskImportExportMenu({
     } catch (err) {
       onNotification?.({
         type: "error",
-        message: err instanceof Error ? err.message : "Could not export tasks.",
+        message: importErrorMessage(err, "Could not export tasks."),
       });
     } finally {
       setExportBusy(false);
@@ -130,13 +148,22 @@ export function TaskImportExportMenu({
       if (nextRows.some(rowBlocksImport)) {
         setRows(nextRows);
         setIssuesOpen(true);
+      } else if (parsed.missingMetadata) {
+        setPendingConfirm({
+          fileName: file.name,
+          companyId: activeCompanyId,
+          companyName: active?.company.name ?? "the active company",
+          rows: nextRows,
+          importKey,
+          previewId: preview.previewId,
+        });
       } else {
         await executeImport(nextRows, importKey, preview.previewId);
       }
     } catch (err) {
       onNotification?.({
         type: "error",
-        message: err instanceof Error ? err.message : "Could not import workbook.",
+        message: importErrorMessage(err, "Could not import workbook."),
       });
     } finally {
       setImportBusy(false);
@@ -171,14 +198,34 @@ export function TaskImportExportMenu({
     } catch (err) {
       onNotification?.({
         type: "error",
-        message: `Nothing was imported. ${err instanceof Error ? err.message : "Import failed."}`,
+        message: `Nothing was imported. ${importErrorMessage(err, "Import failed.")}`,
       });
     } finally {
       setImportBusy(false);
     }
   }
 
-  const issueRows = rows.filter((r) => rowBlocksImport(r) || r.warnings.length > 0);
+  async function handleConfirmImport() {
+    if (!pendingConfirm || importBusy) return;
+    if (pendingConfirm.companyId !== activeCompanyId) {
+      setPendingConfirm(null);
+      onNotification?.({
+        type: "error",
+        message: "Active company changed before confirmation. Upload the file again.",
+      });
+      return;
+    }
+    const target = pendingConfirm;
+    await executeImport(target.rows, target.importKey, target.previewId);
+    setPendingConfirm(null);
+  }
+
+  const blockedRows = rows.filter(rowBlocksImport);
+  const warningOnlyRows = rows.filter((r) => !rowBlocksImport(r) && r.warnings.length > 0);
+  const issueRows = [...blockedRows, ...warningOnlyRows];
+  const confirmCreateCount = pendingConfirm ? pendingConfirm.rows.filter((r) => r.operation === "create").length : 0;
+  const confirmUpdateCount = pendingConfirm ? pendingConfirm.rows.filter((r) => r.operation === "update").length : 0;
+  const confirmWarningRows = pendingConfirm ? pendingConfirm.rows.filter((r) => r.warnings.length > 0) : [];
 
   return (
     <>
@@ -256,7 +303,7 @@ export function TaskImportExportMenu({
                 <div>
                   <Dialog.Title className="text-[15px] font-semibold">Import Blocked</Dialog.Title>
                   <Dialog.Description className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                    {fileName} · {issueRows.length} of {rows.length} rows have issues
+                    {fileName} · {blockedRows.length} blocked{warningOnlyRows.length > 0 ? ` · ${warningOnlyRows.length} with warnings` : ""} of {rows.length} {rows.length === 1 ? "row" : "rows"}
                   </Dialog.Description>
                 </div>
               </div>
@@ -333,6 +380,113 @@ export function TaskImportExportMenu({
                   Close
                 </Button>
               </Dialog.Close>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      <Dialog.Root
+        open={pendingConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && !importBusy) setPendingConfirm(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]" />
+          <Dialog.Content
+            className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-2rem)] w-[calc(100%-1.5rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-elevated)]"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
+              <div className="flex items-center gap-3">
+                <AlertTriangle className="h-5 w-5 text-[var(--badge-yellow-fg)]" />
+                <div>
+                  <Dialog.Title className="text-[15px] font-semibold">Confirm Import</Dialog.Title>
+                  <Dialog.Description className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+                    {pendingConfirm?.fileName}
+                  </Dialog.Description>
+                </div>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" className="task-icon-btn" aria-label="Close dialog" disabled={importBusy}>
+                  <X className="h-4 w-4" />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {pendingConfirm && (
+              <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
+                <div className="rounded-lg bg-[var(--badge-yellow-bg)] p-3 text-[13px] text-[var(--badge-yellow-fg)]">
+                  This workbook does not have a <span className="font-medium">Cendro Metadata</span> sheet, so Cendro could not verify which company it was exported from. Review the summary below before importing.
+                </div>
+
+                <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-muted)] p-4 text-[13px] space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[var(--ink-muted)]">Target company</span>
+                    <span className="font-medium text-[var(--ink)]">{pendingConfirm.companyName}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[var(--ink-muted)]">Task type</span>
+                    <span className="font-medium text-[var(--ink)]">
+                      {kind === "jd" ? "Job Description" : "One-Time Tasks"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[var(--ink-muted)]">Rows validated</span>
+                    <span className="font-medium text-[var(--ink)]">
+                      {pendingConfirm.rows.length} ({confirmCreateCount} new, {confirmUpdateCount} update{confirmUpdateCount === 1 ? "" : "s"})
+                    </span>
+                  </div>
+                </div>
+
+                {confirmWarningRows.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[12px] font-medium text-[var(--ink-muted)]">
+                      Notes ({confirmWarningRows.length} {confirmWarningRows.length === 1 ? "row" : "rows"})
+                    </p>
+                    <div className="max-h-40 overflow-y-auto space-y-2">
+                      {confirmWarningRows.map((row) => (
+                        <div
+                          key={row.rowKey}
+                          className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-[12px]"
+                        >
+                          <div className="font-mono font-medium text-[var(--ink)]">
+                            {row.reference} · row {row.sourceRow}
+                          </div>
+                          <div className="mt-1 space-y-0.5 text-[var(--badge-yellow-fg)]">
+                            {row.warnings.map((msg, i) => (
+                              <div key={i}>• {msg}</div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--hairline)] px-5 py-4">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={importBusy}
+                onClick={() => setPendingConfirm(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={importBusy}
+                onClick={() => void handleConfirmImport()}
+              >
+                {importBusy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}
+                <span>
+                  {importBusy
+                    ? "Importing..."
+                    : `Import ${pendingConfirm?.rows.length ?? 0} task${pendingConfirm?.rows.length === 1 ? "" : "s"}`}
+                </span>
+              </Button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>

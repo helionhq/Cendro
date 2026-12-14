@@ -49,15 +49,15 @@ export type WorkbookMetadata = {
 
 export type ParsedWorkbook = {
   rows: TaskImportDraft[];
+  missingMetadata: boolean;
 };
 
-const jdRequiredHeaderCount = 8;
+const jdActiveFallbackIndex = 8;
 const evidenceFallbackIndex = 9;
 const confirmationFallbackIndex = 10;
 const confirmerEmailFallbackIndex = 11;
 const jdHeaders = ["Code", "Title", "Description", "Notes", "Frequency", "Time", "Quantity", "Assignee Emails", "Is Active", "Evidence Required", "Confirmation required", "Confirmer email"] as const;
 const oneTimeHeaders = ["Code", "Title", "Description", "Notes", "Due Date", "Priority", "Time", "Quantity", "Assignee Emails", "Evidence Required", "Confirmation required", "Confirmer email"] as const;
-const oneTimeRequiredHeaderCount = 9;
 
 const metadataKeyAliases: Record<string, keyof WorkbookMetadata> = {
   format: "format",
@@ -65,11 +65,13 @@ const metadataKeyAliases: Record<string, keyof WorkbookMetadata> = {
   "schema version": "version",
   version: "version",
   "task kind": "kind",
+  kind: "kind",
   "source company id": "companyId",
   "company id": "companyId",
   "source company name": "companyName",
   "company name": "companyName",
   "export timestamp": "exportedAt",
+  "exported at": "exportedAt",
 };
 
 export function taskSheetName(kind: TaskImportKind) {
@@ -107,7 +109,7 @@ function sourceText(value: unknown) {
 
 export function parseAssigneeEmails(value: unknown) {
   const raw = sourceText(value);
-  const emails = raw.split(";").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  const emails = raw.split(/[;,\n]+/).map((part) => part.trim().toLowerCase()).filter(Boolean);
   return { raw, emails };
 }
 
@@ -118,6 +120,7 @@ export function normalizeFrequency(value: unknown): Frequency | null {
     day: "daily",
     everyday: "daily",
     everyotherday: "every_other_day",
+    every2days: "every_other_day",
     alternate: "every_other_day",
     alternatedays: "every_other_day",
     everyother: "every_other_day",
@@ -125,7 +128,8 @@ export function normalizeFrequency(value: unknown): Frequency | null {
     week: "weekly",
     semimonthly: "semimonthly",
     semimonth: "semimonthly",
-    "twiceamonth": "semimonthly",
+    twiceamonth: "semimonthly",
+    twicemonthly: "semimonthly",
     monthly: "monthly",
     month: "monthly",
     quarterly: "quarterly",
@@ -137,6 +141,9 @@ export function normalizeFrequency(value: unknown): Frequency | null {
     semiannual: "semiannually",
     biannual: "semiannually",
     biyearly: "semiannually",
+    halfyearly: "semiannually",
+    every6months: "semiannually",
+    everysixmonths: "semiannually",
     annually: "annually",
     annual: "annually",
     yearly: "annually",
@@ -172,7 +179,17 @@ export function parseStrictDate(value: unknown): { value: number | null; error?:
     const b = Number(second);
     if (a <= 12 && b <= 12) return { value: null, error: "Ambiguous due date; use an Excel date or an unambiguous YYYY-MM-DD value." };
   }
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
+  const isoUtcMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?Z$/i.exec(text);
+  if (isoUtcMatch) {
+    const [, year, month, day, hours, minutes, seconds = "0"] = isoUtcMatch;
+    if (Number(hours) > 23 || Number(minutes) > 59 || Number(seconds) > 59) return { value: null, error: "Invalid due date." };
+    const date = new Date(text);
+    if (Number.isNaN(date.getTime()) || date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) {
+      return { value: null, error: "Invalid due date." };
+    }
+    return { value: date.getTime() };
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
   if (!match) return { value: null, error: "Due date must be an Excel date or YYYY-MM-DD." };
   const [, year, month, day, hours = "23", minutes = "59", seconds = "59"] = match;
   if (Number(hours) > 23 || Number(minutes) > 59 || Number(seconds) > 59) return { value: null, error: "Invalid due date." };
@@ -202,131 +219,343 @@ export function buildExportMetadata(kind: TaskImportKind, companyId: string, com
   return { format: TASK_IMPORT_FORMAT, version: TASK_IMPORT_SCHEMA_VERSION, kind, companyId, companyName, exportedAt };
 }
 
-function metadataFromRows(rows: SheetData): WorkbookMetadata | null {
-  const metadata: Partial<WorkbookMetadata> = {};
-  for (const row of rows) {
-    if (!row || !row[0]) continue;
-    const key = metadataKeyAliases[normalizeHeader(row[0])];
-    if (!key) continue;
-    const value = row[1];
-    if (key === "version") metadata.version = Number(value);
-    else if (key === "kind") metadata.kind = scalarText(value) as TaskImportKind;
-    else metadata[key] = scalarText(value) as never;
-  }
-  if (!metadata.format || !metadata.version || !metadata.kind || !metadata.companyId || !metadata.companyName || !metadata.exportedAt) return null;
-  const parsed = { ...metadata } as WorkbookMetadata;
-  return parsed;
-}
-
-function findHeaderRow(rows: SheetData, kind: TaskImportKind) {
-  const headers = expectedHeaders(kind).map(normalizeHeader);
-  const required = kind === "jd" ? jdRequiredHeaderCount : oneTimeRequiredHeaderCount;
-  return rows.findIndex((row) =>
-    headers.slice(0, required).every((header, index) => {
-      const cell = normalizeHeader(row[index]);
-      if (index === 0) return cell === "code" || cell === "reference";
-      return cell === header;
-    })
-  );
-}
-
-type OptionalColumn = { index: number; state: "present" | "unrecognized" | "absent" };
-
-function headerIndex(row: readonly unknown[], name: string) {
-  return row.findIndex((cell) => normalizeHeader(cell) === name);
-}
-
-function optionalColumnState(row: readonly unknown[], name: string, fallbackIndex: number, shiftedHeaders: readonly string[]): OptionalColumn {
-  const found = headerIndex(row, name);
-  if (found >= 0) return { index: found, state: "present" };
-  const header = normalizeHeader(row[fallbackIndex]);
-  return { index: fallbackIndex, state: header === "" || shiftedHeaders.includes(header) ? "absent" : "unrecognized" };
-}
-
-function activeColumnState(row: readonly unknown[], kind: TaskImportKind): OptionalColumn {
-  if (kind !== "jd") return { index: jdRequiredHeaderCount, state: "absent" };
-  return optionalColumnState(row, "is active", jdRequiredHeaderCount, ["status", "evidence required", "confirmation required", "confirmer email"]);
-}
-
-function evidenceColumnState(row: readonly unknown[]): OptionalColumn {
-  return optionalColumnState(row, "evidence required", evidenceFallbackIndex, ["confirmation required", "confirmer email"]);
-}
-
-function confirmationColumnState(row: readonly unknown[]): OptionalColumn {
-  return optionalColumnState(row, "confirmation required", confirmationFallbackIndex, ["confirmer email"]);
-}
-
-function confirmerEmailColumnState(row: readonly unknown[]): OptionalColumn {
-  return optionalColumnState(row, "confirmer email", confirmerEmailFallbackIndex, []);
-}
-
-function valueAt(row: readonly unknown[], index: number) {
-  return row[index] ?? null;
-}
-
-function normalizeYesNo(value: unknown): boolean | null {
+function normalizeTaskKind(value: unknown): TaskImportKind | null {
   const normalized = normalizeEnumToken(value);
-  if (normalized === "yes") return true;
-  if (normalized === "no") return false;
+  if (normalized === "jd" || normalized === "jdtasks" || normalized === "jobdescription") return "jd";
+  if (normalized === "onetime" || normalized === "onetimetasks") return "one_time";
   return null;
 }
 
-function makeDraft(kind: TaskImportKind, sourceSheet: string, sourceRow: number, row: readonly unknown[], activeColumn: OptionalColumn, evidenceColumn: OptionalColumn, confirmationColumn: OptionalColumn, confirmerEmailColumn: OptionalColumn): TaskImportDraft {
-  const referenceResult = referenceForKind(sourceText(valueAt(row, 0)), kind);
-  const assignees = parseAssigneeEmails(sourceText(valueAt(row, kind === "jd" ? 7 : 8)));
-  const title = sourceText(valueAt(row, 1)) || null;
-  const description = sourceText(valueAt(row, 2)) || null;
-  const notes = sourceText(valueAt(row, 3)) || null;
-  const time = sourceText(valueAt(row, kind === "jd" ? 5 : 6)) || null;
-  const quantityText = sourceText(valueAt(row, kind === "jd" ? 6 : 7));
+type ParsedMetadata = {
+  format: string;
+  version: number | null;
+  rawVersion: string;
+  kind: TaskImportKind | null;
+  rawKind: string;
+  companyId: string;
+  companyName: string;
+  exportedAt: string;
+};
+
+function metadataFromRows(rows: SheetData): ParsedMetadata {
+  const parsed: ParsedMetadata = {
+    format: "",
+    version: null,
+    rawVersion: "",
+    kind: null,
+    rawKind: "",
+    companyId: "",
+    companyName: "",
+    exportedAt: "",
+  };
+  for (const row of rows) {
+    if (!row) continue;
+    const keyIndex = row.findIndex((cell) => sourceText(cell) !== "");
+    if (keyIndex < 0) continue;
+    const key = metadataKeyAliases[normalizeHeader(row[keyIndex])];
+    if (!key) continue;
+    let value: unknown = row[keyIndex + 1];
+    if (sourceText(value) === "") {
+      const nextIndex = row.findIndex((cell, idx) => idx > keyIndex && sourceText(cell) !== "");
+      if (nextIndex >= 0) value = row[nextIndex];
+    }
+    const text = sourceText(value);
+    if (key === "version") {
+      parsed.rawVersion = text;
+      const num = text ? Number(text) : Number.NaN;
+      parsed.version = Number.isFinite(num) ? num : null;
+    } else if (key === "kind") {
+      parsed.rawKind = text;
+      parsed.kind = normalizeTaskKind(text);
+    } else if (key === "format") {
+      parsed.format = text.toLowerCase();
+    } else {
+      parsed[key] = text;
+    }
+  }
+  return parsed;
+}
+
+type ColumnKey =
+  | "reference"
+  | "title"
+  | "description"
+  | "notes"
+  | "recurrence"
+  | "dueDate"
+  | "priority"
+  | "time"
+  | "quantity"
+  | "assignees"
+  | "isActive"
+  | "evidenceRequired"
+  | "confirmationRequired"
+  | "confirmerEmail";
+
+const headerAliasesForKind: Record<TaskImportKind, Record<string, ColumnKey | "ignored">> = {
+  jd: {
+    code: "reference",
+    reference: "reference",
+    title: "title",
+    description: "description",
+    notes: "notes",
+    frequency: "recurrence",
+    recurrence: "recurrence",
+    time: "time",
+    quantity: "quantity",
+    "assignee emails": "assignees",
+    "assignee email": "assignees",
+    assignees: "assignees",
+    "is active": "isActive",
+    "evidence required": "evidenceRequired",
+    "confirmation required": "confirmationRequired",
+    "confirmer email": "confirmerEmail",
+    status: "ignored",
+  },
+  one_time: {
+    code: "reference",
+    reference: "reference",
+    title: "title",
+    description: "description",
+    notes: "notes",
+    "due date": "dueDate",
+    priority: "priority",
+    time: "time",
+    quantity: "quantity",
+    "assignee emails": "assignees",
+    "assignee email": "assignees",
+    assignees: "assignees",
+    "evidence required": "evidenceRequired",
+    "confirmation required": "confirmationRequired",
+    "confirmer email": "confirmerEmail",
+    status: "ignored",
+  },
+};
+
+const columnDisplayLabels: Record<ColumnKey, string> = {
+  reference: "Code",
+  title: "Title",
+  description: "Description",
+  notes: "Notes",
+  recurrence: "Frequency",
+  dueDate: "Due Date",
+  priority: "Priority",
+  time: "Time",
+  quantity: "Quantity",
+  assignees: "Assignee Emails",
+  isActive: "Is Active",
+  evidenceRequired: "Evidence Required",
+  confirmationRequired: "Confirmation required",
+  confirmerEmail: "Confirmer email",
+};
+
+type OptionalColumn = { index: number; state: "present" | "shifted" | "blank_header" | "unrecognized" };
+
+type ResolvedColumns = {
+  indices: Partial<Record<ColumnKey, number>>;
+  recognizedIndices: Set<number>;
+  activeColumn: OptionalColumn;
+  evidenceColumn: OptionalColumn;
+  confirmationColumn: OptionalColumn;
+  confirmerEmailColumn: OptionalColumn;
+  extraUnknownColumns: { index: number; label: string }[];
+};
+
+function optionalColumnState(
+  row: readonly unknown[],
+  key: ColumnKey,
+  indices: Partial<Record<ColumnKey, number>>,
+  recognizedIndices: ReadonlySet<number>,
+  fallbackIndex: number,
+  enabled = true,
+): OptionalColumn {
+  if (!enabled) return { index: fallbackIndex, state: "shifted" };
+  const found = indices[key];
+  if (found !== undefined) return { index: found, state: "present" };
+  if (recognizedIndices.has(fallbackIndex)) return { index: fallbackIndex, state: "shifted" };
+  const header = normalizeHeader(row[fallbackIndex]);
+  return { index: fallbackIndex, state: header === "" ? "blank_header" : "unrecognized" };
+}
+
+function resolveColumns(headerRow: readonly unknown[], kind: TaskImportKind, sheetName: string): ResolvedColumns {
+  const aliases = headerAliasesForKind[kind];
+  const otherAliases = headerAliasesForKind[kind === "jd" ? "one_time" : "jd"];
+  const indices: Partial<Record<ColumnKey, number>> = {};
+  const recognizedIndices = new Set<number>();
+
+  for (let i = 0; i < headerRow.length; i++) {
+    const normalized = normalizeHeader(headerRow[i]);
+    if (!normalized) continue;
+    const mapped = aliases[normalized];
+    if (mapped === "ignored") {
+      recognizedIndices.add(i);
+      continue;
+    }
+    if (mapped) {
+      if (indices[mapped] !== undefined) {
+        throw new Error(`The "${sheetName}" sheet has duplicate "${columnDisplayLabels[mapped]}" columns.`);
+      }
+      indices[mapped] = i;
+      recognizedIndices.add(i);
+      continue;
+    }
+    const otherMapped = otherAliases[normalized];
+    if (otherMapped && otherMapped !== "ignored") {
+      throw new Error(`The "${sheetName}" sheet contains "${scalarText(headerRow[i])}", which belongs to ${taskSheetName(kind === "jd" ? "one_time" : "jd")}.`);
+    }
+  }
+
+  const requiredKeys: ColumnKey[] = kind === "jd" ? ["reference", "title", "recurrence"] : ["reference", "title", "priority"];
+  const missing = requiredKeys.filter((key) => indices[key] === undefined);
+  if (missing.length > 0) {
+    const found = headerRow.map((cell) => scalarText(cell)).filter(Boolean);
+    throw new Error(
+      `The "${sheetName}" sheet headers do not match this template. Missing required column${missing.length === 1 ? "" : "s"}: ${missing.map((k) => columnDisplayLabels[k]).join(", ")}${found.length ? ` (found: ${found.join(", ")})` : ""}.`,
+    );
+  }
+
+  const activeColumn = optionalColumnState(headerRow, "isActive", indices, recognizedIndices, jdActiveFallbackIndex, kind === "jd");
+  const evidenceColumn = optionalColumnState(headerRow, "evidenceRequired", indices, recognizedIndices, evidenceFallbackIndex);
+  const confirmationColumn = optionalColumnState(headerRow, "confirmationRequired", indices, recognizedIndices, confirmationFallbackIndex);
+  const confirmerEmailColumn = optionalColumnState(headerRow, "confirmerEmail", indices, recognizedIndices, confirmerEmailFallbackIndex);
+
+  const fallbackIndices = new Set<number>([
+    ...(activeColumn.state === "unrecognized" ? [activeColumn.index] : []),
+    ...(evidenceColumn.state === "unrecognized" || evidenceColumn.state === "blank_header" ? [evidenceColumn.index] : []),
+    ...(confirmationColumn.state === "unrecognized" || confirmationColumn.state === "blank_header" ? [confirmationColumn.index] : []),
+    ...(confirmerEmailColumn.state === "unrecognized" || confirmerEmailColumn.state === "blank_header" ? [confirmerEmailColumn.index] : []),
+  ]);
+
+  const extraUnknownColumns: { index: number; label: string }[] = [];
+  for (let i = 0; i < headerRow.length; i++) {
+    if (recognizedIndices.has(i) || fallbackIndices.has(i)) continue;
+    const label = scalarText(headerRow[i]);
+    if (label) extraUnknownColumns.push({ index: i, label });
+  }
+
+  return { indices, recognizedIndices, activeColumn, evidenceColumn, confirmationColumn, confirmerEmailColumn, extraUnknownColumns };
+}
+
+function hasExactHeaderRow(rows: SheetData, kind: TaskImportKind) {
+  const aliases = headerAliasesForKind[kind];
+  const requiredKeys: ColumnKey[] = kind === "jd" ? ["reference", "title", "recurrence"] : ["reference", "title", "priority"];
+  return rows.some((row) => {
+    const keys = new Set<string>();
+    for (const cell of row) {
+      const mapped = aliases[normalizeHeader(cell)];
+      if (mapped && mapped !== "ignored") keys.add(mapped);
+    }
+    return requiredKeys.every((key) => keys.has(key));
+  });
+}
+
+function findHeaderRow(rows: SheetData, kind: TaskImportKind) {
+  const aliases = headerAliasesForKind[kind];
+  const requiredKeys: ColumnKey[] = kind === "jd" ? ["reference", "title", "recurrence"] : ["reference", "title", "priority"];
+  const exactIndex = rows.findIndex((row) => {
+    const keys = new Set<string>();
+    for (const cell of row) {
+      const mapped = aliases[normalizeHeader(cell)];
+      if (mapped && mapped !== "ignored") keys.add(mapped);
+    }
+    return requiredKeys.every((key) => keys.has(key));
+  });
+  if (exactIndex >= 0) return exactIndex;
+  return rows.findIndex((row) => {
+    let matched = 0;
+    for (const cell of row) {
+      const normalized = normalizeHeader(cell);
+      if (aliases[normalized] || headerAliasesForKind[kind === "jd" ? "one_time" : "jd"][normalized]) matched += 1;
+    }
+    return matched >= 2;
+  });
+}
+
+function valueAt(row: readonly unknown[], index: number | undefined) {
+  return index === undefined ? null : (row[index] ?? null);
+}
+
+function normalizeYesNo(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  const normalized = normalizeEnumToken(value);
+  if (normalized === "yes" || normalized === "true") return true;
+  if (normalized === "no" || normalized === "false") return false;
+  return null;
+}
+
+function makeDraft(kind: TaskImportKind, sourceSheet: string, sourceRow: number, row: readonly unknown[], columns: ResolvedColumns): TaskImportDraft {
+  const { indices, activeColumn, evidenceColumn, confirmationColumn, confirmerEmailColumn, extraUnknownColumns } = columns;
+  const rawReference = sourceText(valueAt(row, indices.reference));
+  const referenceResult = referenceForKind(rawReference, kind);
+  const assignees = indices.assignees !== undefined ? parseAssigneeEmails(valueAt(row, indices.assignees)) : { raw: "", emails: [] };
+  const title = sourceText(valueAt(row, indices.title)) || null;
+  const description = indices.description !== undefined ? (sourceText(valueAt(row, indices.description)) || null) : null;
+  const notes = indices.notes !== undefined ? (sourceText(valueAt(row, indices.notes)) || null) : null;
+  const time = indices.time !== undefined ? (sourceText(valueAt(row, indices.time)) || null) : null;
+  const quantityText = indices.quantity !== undefined ? sourceText(valueAt(row, indices.quantity)) : "";
   const quantity = quantityText ? Number(quantityText) : null;
   const validQuantity = typeof quantity === "number" && Number.isFinite(quantity) && quantity > 0 ? quantity : null;
-  const parsedDate = kind === "one_time" ? parseStrictDate(valueAt(row, 4)) : { value: null };
-  const recurrence = kind === "jd" ? normalizeFrequency(valueAt(row, 4)) : null;
-  const priority = kind === "one_time" ? normalizePriority(valueAt(row, 5)) : null;
-  const activeCellText = activeColumn.state === "absent" ? "" : sourceText(valueAt(row, activeColumn.index));
+  const parsedDate = kind === "one_time" && indices.dueDate !== undefined ? parseStrictDate(valueAt(row, indices.dueDate)) : { value: null };
+  const rawFrequency = kind === "jd" ? sourceText(valueAt(row, indices.recurrence)) : "";
+  const recurrence = kind === "jd" ? normalizeFrequency(valueAt(row, indices.recurrence)) : null;
+  const rawPriority = kind === "one_time" ? sourceText(valueAt(row, indices.priority)) : "";
+  const priority = kind === "one_time" ? normalizePriority(valueAt(row, indices.priority)) : null;
+
+  const activeCellText = activeColumn.state === "shifted" ? "" : sourceText(valueAt(row, activeColumn.index));
   const isActiveText = activeColumn.state === "present" ? activeCellText : "";
-  const isActive = isActiveText ? normalizeYesNo(isActiveText) : null;
-  const evidenceCellText = sourceText(valueAt(row, evidenceColumn.index));
+  const isActive = isActiveText ? normalizeYesNo(valueAt(row, activeColumn.index)) : null;
+
+  const evidenceCellText = evidenceColumn.state === "shifted" ? "" : sourceText(valueAt(row, evidenceColumn.index));
   const evidenceText = evidenceColumn.state === "present" ? evidenceCellText : "";
-  const evidenceRequired = evidenceText ? normalizeYesNo(evidenceText) : null;
-  const confirmationCellText = sourceText(valueAt(row, confirmationColumn.index));
+  const evidenceRequired = evidenceText ? normalizeYesNo(valueAt(row, evidenceColumn.index)) : null;
+
+  const confirmationCellText = confirmationColumn.state === "shifted" ? "" : sourceText(valueAt(row, confirmationColumn.index));
   const confirmationText = confirmationColumn.state === "present" ? confirmationCellText : "";
-  const confirmationRequired = confirmationText ? normalizeYesNo(confirmationText) : null;
-  const confirmerCellText = sourceText(valueAt(row, confirmerEmailColumn.index));
+  const confirmationRequired = confirmationText ? normalizeYesNo(valueAt(row, confirmationColumn.index)) : null;
+
+  const confirmerCellText = confirmerEmailColumn.state === "shifted" ? "" : sourceText(valueAt(row, confirmerEmailColumn.index));
   const confirmerText = confirmerEmailColumn.state === "present" ? confirmerCellText : "";
   const confirmerEmail = confirmerText ? confirmerText.toLowerCase() : null;
+
+  const unknownColumnWarnings = extraUnknownColumns.flatMap(({ index, label }) =>
+    sourceText(valueAt(row, index))
+      ? [`Column ${index + 1} ("${label}") is not a recognized Cendro column; the value was ignored.`]
+      : [],
+  );
+
   const warnings = [
     ...(referenceResult.error ? [referenceResult.error] : []),
     ...(parsedDate.error ? [parsedDate.error] : []),
-    ...(quantityText && (validQuantity === null) ? ["Quantity must be a positive number."] : []),
-    ...(kind === "jd" && sourceText(valueAt(row, 4)) && !recurrence ? ["Frequency is not a supported canonical value."] : []),
-    ...(kind === "one_time" && sourceText(valueAt(row, 5)) && !priority ? ["Priority is not a supported canonical value."] : []),
+    ...(quantityText && validQuantity === null ? ["Quantity must be a positive number."] : []),
+    ...(kind === "jd" && rawFrequency && !recurrence ? [`Frequency "${rawFrequency}" is not supported. Use Daily, Alternate days, Weekly, Semi-monthly, Monthly, Quarterly, Bi-yearly, or Yearly.`] : []),
+    ...(kind === "one_time" && rawPriority && !priority ? [`Priority "${rawPriority}" is not supported. Use Low, Medium, High, or Critical.`] : []),
     ...(isActiveText && isActive === null ? ["Is active must be Yes or No."] : []),
     ...(activeColumn.state === "unrecognized" && activeCellText ? [`Column ${activeColumn.index + 1} has a value but its header is not "Is Active"; the value was ignored.`] : []),
     ...(evidenceText && evidenceRequired === null ? ["Evidence required must be Yes or No."] : []),
-    ...(evidenceColumn.state !== "present" && evidenceCellText ? [`Column ${evidenceColumn.index + 1} has a value but its header is not "Evidence Required"; the value was ignored.`] : []),
+    ...((evidenceColumn.state === "unrecognized" || evidenceColumn.state === "blank_header") && evidenceCellText ? [`Column ${evidenceColumn.index + 1} has a value but its header is not "Evidence Required"; the value was ignored.`] : []),
     ...(confirmationText && confirmationRequired === null ? ["Confirmation required must be Yes or No."] : []),
     ...(confirmationRequired === true && !confirmerText ? ["Confirmation required needs a confirmer email."] : []),
     ...(confirmationRequired !== true && confirmerText ? ["Confirmer email is only allowed when confirmation is required."] : []),
-    ...(confirmationColumn.state !== "present" && confirmationCellText ? [`Column ${confirmationColumn.index + 1} has a value but its header is not "Confirmation required"; the value was ignored.`] : []),
-    ...(confirmerEmailColumn.state !== "present" && confirmerCellText ? [`Column ${confirmerEmailColumn.index + 1} has a value but its header is not "Confirmer email"; the value was ignored.`] : []),
-    ...(isFormulaLikeValue(valueAt(row, 0)) || isFormulaLikeValue(valueAt(row, 1)) ? ["Formula-like text was rejected as an input value."] : []),
+    ...((confirmationColumn.state === "unrecognized" || confirmationColumn.state === "blank_header") && confirmationCellText ? [`Column ${confirmationColumn.index + 1} has a value but its header is not "Confirmation required"; the value was ignored.`] : []),
+    ...((confirmerEmailColumn.state === "unrecognized" || confirmerEmailColumn.state === "blank_header") && confirmerCellText ? [`Column ${confirmerEmailColumn.index + 1} has a value but its header is not "Confirmer email"; the value was ignored.`] : []),
+    ...unknownColumnWarnings,
   ];
+
   const presentFields = [
-    ...(sourceText(valueAt(row, 0)) ? ["reference"] : []),
+    ...(rawReference ? ["reference"] : []),
     "title",
-    "description",
-    "notes",
-    ...(kind === "jd" ? ["recurrence"] : ["dueDate", "priority"]),
-    "time",
-    "quantity",
-    "assignees",
+    ...(indices.description !== undefined ? ["description"] : []),
+    ...(indices.notes !== undefined ? ["notes"] : []),
+    ...(kind === "jd" ? ["recurrence"] : [...(indices.dueDate !== undefined ? ["dueDate"] : []), "priority"]),
+    ...(indices.time !== undefined ? ["time"] : []),
+    ...(indices.quantity !== undefined ? ["quantity"] : []),
+    ...(indices.assignees !== undefined ? ["assignees"] : []),
     ...(isActiveText ? ["isActive"] : []),
     ...(evidenceText ? ["evidenceRequired"] : []),
     ...(confirmationText ? ["confirmationRequired"] : []),
     ...(confirmerText ? ["confirmerEmail"] : []),
   ] as TaskImportDraft["presentFields"];
+
   return taskImportDraftSchema.parse({
     rowKey: `${sourceSheet}:${sourceRow}`,
     sourceSheet,
@@ -356,55 +585,186 @@ function makeDraft(kind: TaskImportKind, sourceSheet: string, sourceRow: number,
 
 function parseTaskSheet(rows: SheetData, kind: TaskImportKind, sheetName: string) {
   const headerIndex = findHeaderRow(rows, kind);
-  if (headerIndex < 0) return { rows: [] as TaskImportDraft[], headerIndex };
-  const activeColumn = activeColumnState(rows[headerIndex], kind);
-  const evidenceColumn = evidenceColumnState(rows[headerIndex]);
-  const confirmationColumn = confirmationColumnState(rows[headerIndex]);
-  const confirmerEmailColumn = confirmerEmailColumnState(rows[headerIndex]);
-  const drafts = rows.slice(headerIndex + 1).map((row, index) => ({ row, index })).filter(({ row }) => rowHasValues(row)).map(({ row, index }) => makeDraft(kind, sheetName, headerIndex + index + 2, row, activeColumn, evidenceColumn, confirmationColumn, confirmerEmailColumn));
+  if (headerIndex < 0) {
+    const firstNonEmpty = rows.find((row) => rowHasValues(row));
+    const found = firstNonEmpty ? firstNonEmpty.map((cell) => scalarText(cell)).filter(Boolean).slice(0, 10) : [];
+    const required = kind === "jd" ? "Code, Title, Frequency" : "Code, Title, Priority";
+    throw new Error(
+      `The "${sheetName}" sheet headers do not match this version. Expected columns including ${required}${found.length ? ` (row 1 has: ${found.join(", ")})` : ""}.`,
+    );
+  }
+  const columns = resolveColumns(rows[headerIndex], kind, sheetName);
+  const drafts = rows
+    .slice(headerIndex + 1)
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => rowHasValues(row))
+    .map(({ row, index }) => makeDraft(kind, sheetName, headerIndex + index + 2, row, columns));
   return { rows: drafts, headerIndex };
 }
 
-export function parseCendroWorkbookSheets(sheets: readonly { sheet: string; data: SheetData }[], activeCompanyId: string, kind: TaskImportKind): ParsedWorkbook {
-  const metadataSheet = sheets.find((sheet) => sheet.sheet === "Cendro Metadata");
-  const taskSheet = sheets.find((sheet) => sheet.sheet === taskSheetName(kind));
-  const metadata = metadataSheet ? metadataFromRows(metadataSheet.data) : null;
-  if (!metadata || metadata.format !== TASK_IMPORT_FORMAT) {
-    throw new Error("This file is not a valid Cendro task workbook. Export a Cendro workbook first to get the correct template.");
+function formatSheetList(sheets: readonly { sheet: string }[]) {
+  return sheets.map((sheet) => `"${sheet.sheet}"`).join(", ");
+}
+
+function findTaskSheetWithoutMetadata(
+  sheets: readonly { sheet: string; data: SheetData }[],
+  kind: TaskImportKind,
+) {
+  const expectedSheetName = taskSheetName(kind);
+  const otherKind: TaskImportKind = kind === "jd" ? "one_time" : "jd";
+  const otherSheetName = taskSheetName(otherKind);
+
+  const byName = sheets.find((sheet) => normalizeHeader(sheet.sheet) === normalizeHeader(expectedSheetName));
+  if (byName) return byName;
+
+  const otherByName = sheets.find((sheet) => normalizeHeader(sheet.sheet) === normalizeHeader(otherSheetName));
+  if (otherByName) {
+    throw new Error(
+      `This workbook contains "${otherByName.sheet}", not "${expectedSheetName}". Switch to the ${otherSheetName} page to import it.`,
+    );
   }
-  if (!taskSheet) throw new Error(`This workbook does not contain the ${taskSheetName(kind)} sheet for the selected task page.`);
-  if (metadata.version !== TASK_IMPORT_SCHEMA_VERSION) throw new Error("This Cendro workbook uses an unsupported schema version.");
-  if (metadata.kind !== kind) throw new Error("This workbook belongs to a different task kind.");
-  if (metadata.companyId !== activeCompanyId) throw new Error("This workbook belongs to another company.");
+
+  if (sheets.length === 1) return sheets[0];
+
+  const matchingSheets = sheets.filter((sheet) => hasExactHeaderRow(sheet.data, kind));
+  if (matchingSheets.length === 1) return matchingSheets[0];
+  if (matchingSheets.length > 1) {
+    throw new Error(
+      `Multiple sheets match ${expectedSheetName} headers (${formatSheetList(matchingSheets)}). Rename the sheet you want to import to "${expectedSheetName}".`,
+    );
+  }
+
+  const otherMatching = sheets.filter((sheet) => hasExactHeaderRow(sheet.data, otherKind));
+  if (otherMatching.length > 0) {
+    throw new Error(
+      `This workbook looks like ${otherSheetName} (${formatSheetList(otherMatching)}), not ${expectedSheetName}. Switch to the ${otherSheetName} page to import it.`,
+    );
+  }
+
+  const found = formatSheetList(sheets);
+  throw new Error(
+    `This workbook does not contain the "${expectedSheetName}" sheet for the selected task page${found ? ` (found: ${found})` : ""}.`,
+  );
+}
+
+export function parseCendroWorkbookSheets(sheets: readonly { sheet: string; data: SheetData }[], activeCompanyId: string, kind: TaskImportKind): ParsedWorkbook {
+  const expectedSheetName = taskSheetName(kind);
+  const metadataSheet = sheets.find((sheet) => normalizeHeader(sheet.sheet) === "cendro metadata");
+  const missingMetadata = !metadataSheet;
+
+  let taskSheet: { sheet: string; data: SheetData } | undefined;
+
+  if (metadataSheet) {
+    const metadata = metadataFromRows(metadataSheet.data);
+    if (metadata.format && metadata.format !== TASK_IMPORT_FORMAT) {
+      throw new Error(
+        `This file is not a valid Cendro task workbook (format is "${metadata.format}", expected "${TASK_IMPORT_FORMAT}"). Export a Cendro workbook first to get the correct template.`,
+      );
+    }
+
+    const missingFields: string[] = [];
+    if (!metadata.format) missingFields.push("Format identifier");
+    if (!metadata.rawVersion) missingFields.push("Schema version");
+    if (!metadata.rawKind) missingFields.push("Task kind");
+    if (!metadata.companyId) missingFields.push("Source company ID");
+    if (missingFields.length > 0) {
+      throw new Error(
+        `This file is not a valid Cendro task workbook: the "Cendro Metadata" sheet is missing ${missingFields.join(", ")}. Export a fresh Cendro workbook and keep the "Cendro Metadata" sheet intact.`,
+      );
+    }
+
+    if (metadata.version !== TASK_IMPORT_SCHEMA_VERSION) {
+      throw new Error(
+        `This Cendro workbook uses an unsupported schema version ("${metadata.rawVersion}"; expected ${TASK_IMPORT_SCHEMA_VERSION}). Export a fresh workbook from Cendro.`,
+      );
+    }
+    if (!metadata.kind) {
+      throw new Error(
+        `The "Cendro Metadata" sheet has an unrecognized task kind ("${metadata.rawKind}"). Expected "jd" or "one_time".`,
+      );
+    }
+    if (metadata.kind !== kind) {
+      throw new Error(
+        `This workbook is for ${taskSheetName(metadata.kind)}, not ${expectedSheetName}. Switch to the ${taskSheetName(metadata.kind)} page to import it.`,
+      );
+    }
+    if (metadata.companyId !== activeCompanyId) {
+      throw new Error(
+        `This workbook belongs to another company${metadata.companyName ? ` ("${metadata.companyName}")` : ""}, not the currently selected company.`,
+      );
+    }
+
+    taskSheet = sheets.find((sheet) => normalizeHeader(sheet.sheet) === normalizeHeader(expectedSheetName));
+    if (!taskSheet) {
+      const found = formatSheetList(sheets);
+      throw new Error(
+        `This workbook does not contain the "${expectedSheetName}" sheet for the selected task page${found ? ` (found: ${found})` : ""}.`,
+      );
+    }
+  } else {
+    taskSheet = findTaskSheetWithoutMetadata(sheets, kind);
+  }
+
   const parsed = parseTaskSheet(taskSheet.data, kind, taskSheet.sheet);
-  if (parsed.headerIndex < 0) throw new Error("The Cendro task sheet headers do not match this version.");
-  if (parsed.rows.length === 0) throw new Error("The Cendro task sheet contains no task rows to import.");
-  if (parsed.rows.length > TASK_IMPORT_MAX_ROWS) throw new Error(`A standard import may contain at most ${TASK_IMPORT_MAX_ROWS} task rows.`);
+  if (parsed.rows.length === 0) throw new Error(`The "${taskSheet.sheet}" sheet contains no task rows to import.`);
+  if (parsed.rows.length > TASK_IMPORT_MAX_ROWS) {
+    throw new Error(`An import may contain at most ${TASK_IMPORT_MAX_ROWS} task rows (this file has ${parsed.rows.length}). Split it into smaller files and import each.`);
+  }
   const duplicateRefs = duplicateReferences(parsed.rows);
   const rows = parsed.rows.map((row) => duplicateRefs.has(row.reference?.toUpperCase() ?? "") ? { ...row, warnings: [...row.warnings, "Duplicate reference in workbook."] } : row);
-  return { rows };
+  return { rows, missingMetadata };
 }
 
 export function formulaCellsInXml(xml: string) {
   return /<f(?:\s|>)/i.test(xml);
 }
 
+function formulaCellRefsInXml(xml: string, limit = 5) {
+  const refs: string[] = [];
+  const pattern = /<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>(?:(?!<\/c>).)*?<f(?:\s|>)/gis;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(xml)) !== null) {
+    refs.push(match[1]);
+    if (refs.length >= limit) break;
+  }
+  return refs;
+}
+
+function normalizeZipPath(name: string) {
+  return name.replace(/^\/+/, "").toLowerCase();
+}
+
 export async function preflightWorkbook(file: Blob) {
   let expandedBytes = 0;
-  const entries = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: (entry) => {
-    expandedBytes += entry.originalSize;
-    if (expandedBytes > TASK_IMPORT_MAX_EXPANDED_BYTES) throw new Error("Workbook expands beyond the supported size limit.");
-    return entry.name === "xl/workbook.xml" || /^xl\/worksheets\/sheet\d+\.xml$/i.test(entry.name) || /vbaProject\.bin$/i.test(entry.name);
-  } });
-  if (Object.keys(entries).some((path) => /vbaProject\.bin$/i.test(path))) throw new Error("Macro-enabled workbook content is not supported. Save a macro-free copy as .xlsx first.");
-  const workbookXml = entries["xl/workbook.xml"] ? strFromU8(entries["xl/workbook.xml"]) : "";
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: (entry) => {
+      expandedBytes += entry.originalSize;
+      if (expandedBytes > TASK_IMPORT_MAX_EXPANDED_BYTES) throw new Error("Workbook expands beyond the supported size limit.");
+      const normalized = normalizeZipPath(entry.name);
+      return normalized === "xl/workbook.xml" || /^xl\/worksheets\/[^/]+\.xml$/.test(normalized) || /vbaproject\.bin$/.test(normalized);
+    } });
+  } catch (err) {
+    if (err instanceof Error && err.message === "Workbook expands beyond the supported size limit.") throw err;
+    throw new Error("This file is not a readable .xlsx workbook. Save it again as a standard .xlsx file and retry.");
+  }
+  const normalizedEntries = Object.entries(entries).map(([path, bytes]) => [normalizeZipPath(path), bytes] as const);
+  if (normalizedEntries.some(([path]) => /vbaproject\.bin$/.test(path))) {
+    throw new Error("Macro-enabled workbook content is not supported. Save a macro-free copy as .xlsx first.");
+  }
+  const workbookEntry = normalizedEntries.find(([path]) => path === "xl/workbook.xml");
+  const workbookXml = workbookEntry ? strFromU8(workbookEntry[1]) : "";
   const sheetCount = (workbookXml.match(/<sheet\b/gi) ?? []).length;
   if (!workbookXml || sheetCount === 0) throw new Error("This file is not a readable .xlsx workbook.");
   if (sheetCount > TASK_IMPORT_MAX_SHEETS) throw new Error(`Workbook may contain at most ${TASK_IMPORT_MAX_SHEETS} sheets.`);
-  for (const [path, bytes] of Object.entries(entries)) {
-    if (!/^xl\/worksheets\/sheet\d+\.xml$/i.test(path)) continue;
+  for (const [path, bytes] of normalizedEntries) {
+    if (!/^xl\/worksheets\/[^/]+\.xml$/.test(path)) continue;
     const xml = strFromU8(bytes);
-    if (formulaCellsInXml(xml)) throw new Error("This workbook contains formula cells. Replace formulas with pasted literal values before importing.");
+    if (formulaCellsInXml(xml)) {
+      const refs = formulaCellRefsInXml(xml);
+      const location = refs.length ? ` (cells ${refs.join(", ")})` : "";
+      throw new Error(`This workbook contains formula cells${location}. Replace formulas with pasted literal values before importing.`);
+    }
   }
   return entries;
 }
