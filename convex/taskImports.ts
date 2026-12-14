@@ -265,8 +265,10 @@ async function taskCanUpdate(ctx: Ctx, companyId: Id<"companies">, auth: ImportA
   return auth.caps.has(`${p}:update:self` as Capability) && targets.includes(auth.membership._id);
 }
 
+const blockingWarningPattern = /^(Quantity must|Numeric due dates|Ambiguous due date|Due date must|Invalid (spreadsheet )?date|Invalid due date|Formula-like text|Frequency (?:is not|".+" is not)|Priority (?:is not|".+" is not)|Is active must|Evidence required must|Confirmation required (?:must|needs)|Confirmer email is only|Duplicate reference|Task code |Code must )/;
+
 function validateDraftValues(row: Draft, kind: TaskKind) {
-  const errors = row.warnings.filter((warning) => /^(Quantity must|Numeric due dates|Ambiguous due date|Due date must|Invalid (spreadsheet )?date|Invalid due date|Formula-like text|Frequency is not|Priority is not|Is active must|Evidence required must|Task code |Code must )/.test(warning));
+  const errors = row.warnings.filter((warning) => blockingWarningPattern.test(warning));
   if (row.kind !== kind) errors.push("Wrong task kind.");
   if (!row.rowKey.trim() || row.rowKey.length > 200 || !row.sourceSheet.trim() || row.sourceSheet.length > 200 || !Number.isInteger(row.sourceRow) || row.sourceRow < 1 || row.sourceRow > 1_000_000) errors.push("Import row source is invalid.");
   if (row.reference !== null && row.reference.length > 200) errors.push("Reference is too long.");
@@ -280,7 +282,7 @@ function validateDraftValues(row: Draft, kind: TaskKind) {
   if (row.reference !== null && !hasField(row, "reference")) errors.push("Reference was not marked as present in the source.");
   if (row.rawAssigneeText.length > 2_000 || row.assigneeEmails.length > 50 || row.assigneeEmails.some((email) => email.length > 320)) errors.push("Assignee data is too large.");
   if (row.warnings.length > 20 || row.warnings.some((warning) => warning.length > 500)) errors.push("Import warnings are too large.");
-  if (hasAssigneeValue(row) && row.assigneeEmails.length === 0) errors.push("Assignee text needs an exact email address or manual selection.");
+  if (hasAssigneeValue(row) && row.assigneeEmails.length === 0) errors.push("Assignee text must contain at least one email address.");
   if (hasAssigneeValue(row) && !hasField(row, "assignees")) errors.push("Assignee data was not marked as present in the source.");
   if (kind === "jd" && (row.dueDate !== null || hasField(row, "dueDate") || row.priority !== null || hasField(row, "priority"))) errors.push("JD rows contain one-time task fields.");
   if (kind === "one_time" && (row.recurrence !== null || hasField(row, "recurrence"))) errors.push("One-time rows contain a recurrence.");
@@ -292,10 +294,14 @@ function validateDraftValues(row: Draft, kind: TaskKind) {
   if (confirmerEmail.length > 320) errors.push("Confirmer email is too long.");
   if (row.confirmationRequired === true && !confirmerEmail) errors.push("Confirmation required needs a confirmer email.");
   if (row.confirmationRequired !== true && confirmerEmail) errors.push("Confirmer email is only allowed when confirmation is required.");
-  if (kind === "jd" && row.recurrence === null && hasField(row, "recurrence")) errors.push("Frequency is required and must be valid.");
-  if (kind === "one_time" && row.priority === null && hasField(row, "priority")) errors.push("Priority is required and must be valid.");
+  if (kind === "jd" && row.recurrence === null && hasField(row, "recurrence") && !errors.some((error) => /^Frequency /.test(error))) {
+    errors.push("Frequency is required and must be valid.");
+  }
+  if (kind === "one_time" && row.priority === null && hasField(row, "priority") && !errors.some((error) => /^Priority /.test(error))) {
+    errors.push("Priority is required and must be valid.");
+  }
   if (kind === "one_time" && row.dueDate !== null && !Number.isFinite(row.dueDate)) errors.push("Due date is invalid.");
-  return errors;
+  return Array.from(new Set(errors));
 }
 
 function lifecycleScopeAuth(auth: ImportAuth): TaskVisibilityAuth {
@@ -329,25 +335,31 @@ function resolveAssignees(auth: ImportAuth, draft: Draft, selected: Id<"companyM
   const errors: string[] = [];
   for (const email of draft.assigneeEmails) {
     let normalized: string;
-    try { normalized = normalizeEmail(email); } catch { hints.push(email); continue; }
+    try {
+      normalized = normalizeEmail(email);
+    } catch {
+      hints.push(email);
+      if (!selected) errors.push(`Assignee "${email}" is not a valid email address.`);
+      continue;
+    }
     const matches = auth.membershipIdsByEmail.get(normalized) ?? [];
     if (matches.length === 1) autoMatched.push(matches[0]);
-    else if (matches.length > 1) hints.push(email);
-    else {
-      if (auth.companyMemberEmails.has(normalized)) {
-        errors.push(`Assignee "${email}" is outside your assignable scope.`);
-      } else {
-        hints.push(email);
-      }
+    else if (matches.length > 1) {
+      hints.push(email);
+      if (!selected) errors.push(`Assignee "${email}" matches more than one company member.`);
+    } else if (auth.companyMemberEmails.has(normalized)) {
+      errors.push(`Assignee "${email}" is outside your assignable scope.`);
+    } else {
+      hints.push(email);
+      if (!selected) errors.push(`Assignee "${email}" is not an active member of this company.`);
     }
   }
   const proposed = selected ?? (hasAssigneeValue(draft) ? autoMatched : existing?.assigneeMembershipIds ?? []);
   const unique = Array.from(new Set(proposed));
   if (selected && unique.some((id) => !auth.assignable.has(id))) errors.push("One or more selected assignees are outside your assignable scope.");
   if (selected && unique.length === 0) errors.push("Tasks need at least one assignee.");
-  if (!selected && hasAssigneeValue(draft) && hints.length > 0) errors.push("Review unresolved assignee hints before importing.");
   if (!selected && hasAssigneeValue(draft) && unique.length === 0 && !existing && errors.length === 0) errors.push("New tasks need at least one resolved assignee.");
-  return { membershipIds: unique, hints, errors };
+  return { membershipIds: unique, hints, errors: Array.from(new Set(errors)) };
 }
 
 async function resolveConfirmer(ctx: Ctx, companyId: Id<"companies">, auth: ImportAuth, draft: Draft, existing: Task | null): Promise<{ membershipId?: Id<"companyMemberships">; error: string | null }> {
@@ -451,13 +463,12 @@ export const previewTaskImport = mutation({
         const changeError = await confirmerChangeError(ctx, args.companyId, args.kind, auth, task, nextConfirmer);
         if (changeError) errors.push(changeError);
       }
-      if (operation === "create" && assignees.membershipIds.length === 0 && !assignees.errors.some((e) => e.includes("assignee"))) {
+      if (operation === "create" && assignees.membershipIds.length === 0 && !assignees.errors.some((e) => /assignee/i.test(e))) {
         errors.push("New tasks need at least one assignee.");
       }
-      if (hasAssigneeValue(draft) && assignees.hints.length > 0) warnings.push(`Unresolved assignee hints: ${assignees.hints.join(", ")}`);
-      if (operation === "create" && !draft.title?.trim()) errors.push("Title is required for new tasks.");
-      if (operation === "create" && args.kind === "jd" && !draft.recurrence) errors.push("Frequency is required for new JD tasks.");
-      if (operation === "create" && args.kind === "one_time" && !draft.priority) errors.push("Priority is required for new one-time tasks.");
+      if (operation === "create" && !draft.title?.trim() && !errors.includes("Task title is required.")) errors.push("Title is required for new tasks.");
+      if (operation === "create" && args.kind === "jd" && !draft.recurrence && !errors.some((e) => /^Frequency /.test(e))) errors.push("Frequency is required for new JD tasks.");
+      if (operation === "create" && args.kind === "one_time" && !draft.priority && !errors.some((e) => /^Priority /.test(e))) errors.push("Priority is required for new one-time tasks.");
       if (args.kind === "jd" && task && draft.recurrence && draft.recurrence !== (task as Doc<"jdTasks">).recurrence) warnings.push("Changing recurrence resets the active JD cycle and status.");
       if (args.kind === "jd" && (operation === "update" || operation === "create")) {
         const lifecycle = await checkJdLifecycleChange(ctx, args.companyId, auth, draft, task ? { ...(task as Doc<"jdTasks">), assigneeMembershipIds: assignees.membershipIds } : null);
@@ -466,7 +477,10 @@ export const previewTaskImport = mutation({
         else if (lifecycle.change === "resume") warnings.push("This task will be made active.");
       }
       if (args.kind === "one_time" && draft.dueDate !== null && draft.dueDate < Date.now() && (!task || task.status !== "completed")) warnings.push("This task will be overdue immediately.");
-      rows.push({ rowKey: draft.rowKey, sourceSheet: draft.sourceSheet, sourceRow: draft.sourceRow, operation: errors.length > 0 ? "blocked" : operation, reference: reference ?? null, draft, current: task ? editableSnapshot(task, args.kind) : null, proposedAssigneeMembershipIds: assignees.membershipIds, proposedConfirmerMembershipId: confirmer.membershipId ?? null, unresolvedAssigneeHints: assignees.hints, errors, warnings, include: errors.length === 0 });
+      const uniqueErrors = Array.from(new Set(errors));
+      const errorSet = new Set(uniqueErrors);
+      const uniqueWarnings = Array.from(new Set(warnings)).filter((warning) => !errorSet.has(warning) && !blockingWarningPattern.test(warning));
+      rows.push({ rowKey: draft.rowKey, sourceSheet: draft.sourceSheet, sourceRow: draft.sourceRow, operation: uniqueErrors.length > 0 ? "blocked" : operation, reference: reference ?? null, draft, current: task ? editableSnapshot(task, args.kind) : null, proposedAssigneeMembershipIds: assignees.membershipIds, proposedConfirmerMembershipId: confirmer.membershipId ?? null, unresolvedAssigneeHints: assignees.hints, errors: uniqueErrors, warnings: uniqueWarnings, include: uniqueErrors.length === 0 });
     }
     const previewId = await ctx.db.insert("taskImportPreviews", {
       companyId: args.companyId,

@@ -6,6 +6,7 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import { currentJdCycle, defaultTimeZone } from "./taskCycles";
+import { effectiveCurrentJdCycle, loadWorkCalendar } from "./workCalendar";
 import { MAX_REFERENCE_NUMBER, nextReference, syncReferenceCounter } from "./references";
 import { defaultRoleCapabilities } from "../src/lib/permissions";
 import type { FunctionArgs } from "convex/server";
@@ -723,7 +724,7 @@ describe("task import backend", () => {
     const admin = t.withIdentity(identity("admin"));
     const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Coincident", recurrence: "daily", assigneeMembershipIds: [adminMembershipId] });
     const task = await admin.query(api.tasks.getJd, { companyId, taskId });
-    const newCycleStart = currentJdCycle("weekly", Date.now(), defaultTimeZone).start;
+    const newCycleStart = await t.run(async (ctx) => effectiveCurrentJdCycle(await loadWorkCalendar(ctx, companyId), "weekly", Date.now(), defaultTimeZone).start);
     await t.run(async (ctx) => {
       await ctx.db.insert("jdTaskCompletions", { companyId, jdTaskId: taskId, cycleStart: newCycleStart, completedAt: Date.now() });
     });
@@ -1762,5 +1763,57 @@ describe("all-or-nothing imports", () => {
 
     expect(await countJdTasks(t, companyId)).toBe(1);
     expect(await countReceipts(t, companyId)).toBe(1);
+  });
+
+  test("previewTaskImport deduplicates errors, removes error messages from warnings, and names unknown assignees", async () => {
+    const { t, companyId } = await seed();
+    const admin = t.withIdentity(identity("admin"));
+    const preview = await admin.mutation(api.taskImports.previewTaskImport, {
+      companyId,
+      kind: "jd",
+      drafts: [
+        draft({
+          reference: "BAD",
+          recurrence: null,
+          rawAssigneeText: "nobody@example.com",
+          assigneeEmails: ["nobody@example.com"],
+          warnings: [
+            "Code must match JD-001.",
+            'Frequency "fortnightly" is not supported. Use Daily, Alternate days, Weekly, Semi-monthly, Monthly, Quarterly, Bi-yearly, or Yearly.',
+          ],
+        }),
+      ],
+    });
+    expect(preview.rows[0].operation).toBe("blocked");
+    expect(preview.rows[0].errors).toEqual([
+      "Code must match JD-001.",
+      'Frequency "fortnightly" is not supported. Use Daily, Alternate days, Weekly, Semi-monthly, Monthly, Quarterly, Bi-yearly, or Yearly.',
+      'Assignee "nobody@example.com" is not an active member of this company.',
+    ]);
+    expect(preview.rows[0].warnings).toEqual([]);
+  });
+
+  test("exportRows sets confirmationRequired to null when the confirmer email cannot be resolved", async () => {
+    const { t, companyId, adminMembershipId, managerMembershipId } = await seed();
+    const admin = t.withIdentity(identity("admin"));
+    const taskId = await admin.mutation(api.tasks.createJd, {
+      companyId,
+      title: "Confirmed task",
+      recurrence: "daily",
+      assigneeMembershipIds: [adminMembershipId],
+      confirmerMembershipId: managerMembershipId,
+    });
+    await t.run(async (ctx) => {
+      const membership = await ctx.db.get(managerMembershipId);
+      if (membership) await ctx.db.delete(membership.userId);
+    });
+    const exported = await admin.query(api.tasks.exportRows, {
+      companyId,
+      kind: "jd",
+      paginationOpts: { numItems: 50, cursor: null },
+    });
+    const row = exported.page.find((item) => item.title === "Confirmed task");
+    expect(row).toMatchObject({ confirmationRequired: null, confirmerEmail: null });
+    expect(taskId).toBeTruthy();
   });
 });

@@ -699,7 +699,10 @@ export const exportRows = query({
       const assigneeById = new Map(assigneeRows.map((row) => [row.membership._id, row]));
       const confirmerRows = await enrich(ctx, visibleTasks.flatMap((task) => task.confirmerMembershipId === undefined ? [] : [task.confirmerMembershipId]));
       const confirmerEmailById = new Map(confirmerRows.map((row) => [row.membership._id, row.user.email]));
-      const rows = visibleTasks.map((task) => ({ reference: task.reference, title: task.title, description: task.description ?? null, notes: task.notes ?? null, recurrence: task.recurrence, time: task.time ?? null, quantity: task.quantity ?? null, assigneeEmails: task.assigneeMembershipIds.filter((id) => scoped.has(id)).map((id) => assigneeById.get(id)?.user.email).filter(Boolean).join("; "), isActive: task.pausedAt === undefined, evidenceRequired: task.evidenceRequired === true, confirmationRequired: task.confirmerMembershipId !== undefined, confirmerEmail: task.confirmerMembershipId === undefined ? null : confirmerEmailById.get(task.confirmerMembershipId) ?? null }));
+      const rows = visibleTasks.map((task) => {
+        const confirmerEmail = task.confirmerMembershipId === undefined ? null : confirmerEmailById.get(task.confirmerMembershipId) ?? null;
+        return { reference: task.reference, title: task.title, description: task.description ?? null, notes: task.notes ?? null, recurrence: task.recurrence, time: task.time ?? null, quantity: task.quantity ?? null, assigneeEmails: task.assigneeMembershipIds.filter((id) => scoped.has(id)).map((id) => assigneeById.get(id)?.user.email).filter(Boolean).join("; "), isActive: task.pausedAt === undefined, evidenceRequired: task.evidenceRequired === true, confirmationRequired: task.confirmerMembershipId === undefined ? false : confirmerEmail ? true : null, confirmerEmail };
+      });
       return { ...page, page: rows };
     }
     const page = await ctx.db.query("oneTimeTasks").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("asc").paginate(args.paginationOpts);
@@ -709,7 +712,10 @@ export const exportRows = query({
     const assigneeById = new Map(assigneeRows.map((row) => [row.membership._id, row]));
     const confirmerRows = await enrich(ctx, visibleTasks.flatMap((task) => task.confirmerMembershipId === undefined ? [] : [task.confirmerMembershipId]));
     const confirmerEmailById = new Map(confirmerRows.map((row) => [row.membership._id, row.user.email]));
-    const rows = visibleTasks.map((task) => ({ reference: task.reference, title: task.title, description: task.description ?? null, notes: task.notes ?? null, dueDate: task.dueDate ?? null, priority: task.priority, time: task.time ?? null, quantity: task.quantity ?? null, assigneeEmails: task.assigneeMembershipIds.filter((id) => scoped.has(id)).map((id) => assigneeById.get(id)?.user.email).filter(Boolean).join("; "), evidenceRequired: task.evidenceRequired === true, confirmationRequired: task.confirmerMembershipId !== undefined, confirmerEmail: task.confirmerMembershipId === undefined ? null : confirmerEmailById.get(task.confirmerMembershipId) ?? null }));
+    const rows = visibleTasks.map((task) => {
+      const confirmerEmail = task.confirmerMembershipId === undefined ? null : confirmerEmailById.get(task.confirmerMembershipId) ?? null;
+      return { reference: task.reference, title: task.title, description: task.description ?? null, notes: task.notes ?? null, dueDate: task.dueDate ?? null, priority: task.priority, time: task.time ?? null, quantity: task.quantity ?? null, assigneeEmails: task.assigneeMembershipIds.filter((id) => scoped.has(id)).map((id) => assigneeById.get(id)?.user.email).filter(Boolean).join("; "), evidenceRequired: task.evidenceRequired === true, confirmationRequired: task.confirmerMembershipId === undefined ? false : confirmerEmail ? true : null, confirmerEmail };
+    });
     return { ...page, page: rows };
   },
 });
