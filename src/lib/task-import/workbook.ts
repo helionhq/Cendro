@@ -606,6 +606,20 @@ function formatSheetList(sheets: readonly { sheet: string }[]) {
   return sheets.map((sheet) => `"${sheet.sheet}"`).join(", ");
 }
 
+function findSheetByName(
+  sheets: readonly { sheet: string; data: SheetData }[],
+  expectedName: string,
+) {
+  const normalizedTarget = normalizeHeader(expectedName);
+  const matches = sheets.filter((sheet) => normalizeHeader(sheet.sheet) === normalizedTarget);
+  if (matches.length <= 1) return matches[0];
+  const exactMatches = matches.filter((sheet) => sheet.sheet === expectedName);
+  if (exactMatches.length === 1) return exactMatches[0];
+  throw new Error(
+    `Multiple sheets match "${expectedName}" (${formatSheetList(matches)}). Keep only one "${expectedName}" sheet before importing.`,
+  );
+}
+
 function findTaskSheetWithoutMetadata(
   sheets: readonly { sheet: string; data: SheetData }[],
   kind: TaskImportKind,
@@ -614,10 +628,10 @@ function findTaskSheetWithoutMetadata(
   const otherKind: TaskImportKind = kind === "jd" ? "one_time" : "jd";
   const otherSheetName = taskSheetName(otherKind);
 
-  const byName = sheets.find((sheet) => normalizeHeader(sheet.sheet) === normalizeHeader(expectedSheetName));
+  const byName = findSheetByName(sheets, expectedSheetName);
   if (byName) return byName;
 
-  const otherByName = sheets.find((sheet) => normalizeHeader(sheet.sheet) === normalizeHeader(otherSheetName));
+  const otherByName = findSheetByName(sheets, otherSheetName);
   if (otherByName) {
     throw new Error(
       `This workbook contains "${otherByName.sheet}", not "${expectedSheetName}". Switch to the ${otherSheetName} page to import it.`,
@@ -649,7 +663,7 @@ function findTaskSheetWithoutMetadata(
 
 export function parseCendroWorkbookSheets(sheets: readonly { sheet: string; data: SheetData }[], activeCompanyId: string, kind: TaskImportKind): ParsedWorkbook {
   const expectedSheetName = taskSheetName(kind);
-  const metadataSheet = sheets.find((sheet) => normalizeHeader(sheet.sheet) === "cendro metadata");
+  const metadataSheet = findSheetByName(sheets, "Cendro Metadata");
   const missingMetadata = !metadataSheet;
 
   let taskSheet: { sheet: string; data: SheetData } | undefined;
@@ -694,7 +708,7 @@ export function parseCendroWorkbookSheets(sheets: readonly { sheet: string; data
       );
     }
 
-    taskSheet = sheets.find((sheet) => normalizeHeader(sheet.sheet) === normalizeHeader(expectedSheetName));
+    taskSheet = findSheetByName(sheets, expectedSheetName);
     if (!taskSheet) {
       const found = formatSheetList(sheets);
       throw new Error(
@@ -721,10 +735,17 @@ export function formulaCellsInXml(xml: string) {
 
 function formulaCellRefsInXml(xml: string, limit = 5) {
   const refs: string[] = [];
-  const pattern = /<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>(?:(?!<\/c>).)*?<f(?:\s|>)/gis;
+  const cellPattern = /<c\b([^>]*?)(\/?)>/gi;
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(xml)) !== null) {
-    refs.push(match[1]);
+  while ((match = cellPattern.exec(xml)) !== null) {
+    if (match[2] === "/") continue;
+    const closeIndex = xml.indexOf("</c>", cellPattern.lastIndex);
+    if (closeIndex < 0) break;
+    const body = xml.slice(cellPattern.lastIndex, closeIndex);
+    cellPattern.lastIndex = closeIndex + 4;
+    if (!formulaCellsInXml(body)) continue;
+    const refMatch = /\br="([A-Z]+\d+)"/i.exec(match[1]);
+    if (refMatch) refs.push(refMatch[1]);
     if (refs.length >= limit) break;
   }
   return refs;

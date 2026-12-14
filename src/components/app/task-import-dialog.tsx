@@ -47,7 +47,13 @@ type PendingConfirm = {
   rows: ReviewRow[];
   importKey: string;
   previewId: Id<"taskImportPreviews">;
+  missingMetadata: boolean;
+  hasIgnoredColumnWarnings: boolean;
 };
+
+function hasIgnoredColumnWarning(row: ReviewRow) {
+  return row.warnings.some((warning) => warning.includes("the value was ignored."));
+}
 
 function taskKind(kind: PageKind): TaskImportKind {
   return kind === "jd" ? "jd" : "one_time";
@@ -145,10 +151,11 @@ export function TaskImportExportMenu({
       });
 
       const nextRows = preview.rows as ReviewRow[];
+      const hasIgnoredColumnWarnings = nextRows.some(hasIgnoredColumnWarning);
       if (nextRows.some(rowBlocksImport)) {
         setRows(nextRows);
         setIssuesOpen(true);
-      } else if (parsed.missingMetadata) {
+      } else if (parsed.missingMetadata || hasIgnoredColumnWarnings) {
         setPendingConfirm({
           fileName: file.name,
           companyId: activeCompanyId,
@@ -156,6 +163,8 @@ export function TaskImportExportMenu({
           rows: nextRows,
           importKey,
           previewId: preview.previewId,
+          missingMetadata: parsed.missingMetadata,
+          hasIgnoredColumnWarnings,
         });
       } else {
         await executeImport(nextRows, importKey, preview.previewId);
@@ -415,9 +424,17 @@ export function TaskImportExportMenu({
 
             {pendingConfirm && (
               <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
-                <div className="rounded-lg bg-[var(--badge-yellow-bg)] p-3 text-[13px] text-[var(--badge-yellow-fg)]">
-                  This workbook does not have a <span className="font-medium">Cendro Metadata</span> sheet, so Cendro could not verify which company it was exported from. Review the summary below before importing.
-                </div>
+                {pendingConfirm.missingMetadata && (
+                  <div className="rounded-lg bg-[var(--badge-yellow-bg)] p-3 text-[13px] text-[var(--badge-yellow-fg)]">
+                    This workbook does not have a <span className="font-medium">Cendro Metadata</span> sheet, so Cendro could not verify which company it was exported from. Review the summary below before importing.
+                  </div>
+                )}
+
+                {pendingConfirm.hasIgnoredColumnWarnings && (
+                  <div className="rounded-lg bg-[var(--badge-yellow-bg)] p-3 text-[13px] text-[var(--badge-yellow-fg)]">
+                    One or more columns were not recognized, so their values will be ignored. Review the warnings below before importing, or cancel and fix the column headers.
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-muted)] p-4 text-[13px] space-y-2">
                   <div className="flex items-center justify-between gap-3">

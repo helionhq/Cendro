@@ -265,3 +265,46 @@ test("commits immediately without confirmation dialog when Cendro Metadata is pr
     { type: "success", message: "Successfully imported 1 task (1 created, 0 updated)." },
   ]);
 });
+
+test("prompts for confirmation when metadata is present but a misspelled header caused values to be ignored", async () => {
+  state.missingMetadata = false;
+  state.previewRows = [
+    {
+      rowKey: "JD Tasks:2",
+      sourceSheet: "JD Tasks",
+      sourceRow: 2,
+      operation: "update",
+      reference: "JD-001",
+      draft: sampleDraft("JD-001", 2),
+      current: { updatedAt: 100 },
+      proposedAssigneeMembershipIds: ["m1"],
+      unresolvedAssigneeHints: [],
+      errors: [],
+      warnings: ['Column 5 ("Due Dat") is not a recognized Cendro column; the value was ignored.'],
+      include: true,
+    },
+  ];
+
+  container = createMockElement("div");
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      React.createElement(TaskImportExportMenu, {
+        kind: "jd",
+        onNotification: (n) => state.notifications.push(n),
+      }),
+    );
+  });
+
+  const fileInput = findFileInput(container);
+  await act(async () => {
+    triggerFileChange(fileInput, new File(["wb"], "jd-tasks.xlsx"));
+    await Promise.resolve();
+  });
+
+  expect(state.commitCalls).toHaveLength(0);
+  const dialogText = textContent(container);
+  expect(dialogText).toContain("Confirm Import");
+  expect(dialogText).toContain("One or more columns were not recognized");
+  expect(dialogText).toContain('Column 5 ("Due Dat") is not a recognized Cendro column; the value was ignored.');
+});

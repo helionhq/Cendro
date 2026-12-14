@@ -363,13 +363,38 @@ describe("task workbook pure helpers", () => {
     expect(parsed.rows[0]).toMatchObject({ confirmationRequired: true, confirmerEmail: "manager@example.com", warnings: [] });
   });
 
-  test("reports exact cell coordinates for formula cells and clear errors for corrupted zips", async () => {
+  test("reports exact cell coordinates for formula cells (skipping self-closing cells) and clear errors for corrupted zips", async () => {
     const formulaZip = zipSync({
       "xl/workbook.xml": strToU8(`<workbook><sheets><sheet name="JD Tasks" sheetId="1" r:id="rId1"/></sheets></workbook>`),
-      "xl/worksheets/sheet1.xml": strToU8(`<worksheet><sheetData><row r="2"><c r="B2"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>`),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<worksheet><sheetData><row r="2"><c r="A2" s="1"/><c r="B2"><v>ok</v></c><c r="C2"><f>1+1</f><v>2</v></c><c r="D2"><f>2+2</f></c><c r="E2"><f>3+3</f></c><c r="F2"><f>4+4</f></c><c r="G2"><f>5+5</f></c><c r="H2"><f>6+6</f></c></row></sheetData></worksheet>`,
+      ),
     });
-    await expect(preflightWorkbook(new Blob([new Uint8Array(formulaZip)]))).rejects.toThrow(/formula cells \(cells B2\)/i);
+    await expect(preflightWorkbook(new Blob([new Uint8Array(formulaZip)]))).rejects.toThrow(/formula cells \(cells C2, D2, E2, F2, G2\)/i);
     await expect(preflightWorkbook(new Blob(["not a zip"]))).rejects.toThrow(/not a readable \.xlsx workbook/i);
+  });
+
+  test("prefers exact sheet name over normalized duplicates and rejects ambiguous duplicate sheet names", () => {
+    const exactPreferred = parseCendroWorkbookSheets([
+      { sheet: "Cendro_Metadata", data: [["Format identifier", "other-format"]] },
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD_Tasks", data: [["Code", "Title", "Frequency"], ["JD-999", "Old backup", "daily"]] },
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "Current task", "daily"]] },
+    ], "company-1", "jd");
+    expect(exactPreferred.rows).toHaveLength(1);
+    expect(exactPreferred.rows[0]).toMatchObject({ reference: "JD-001", title: "Current task" });
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD_Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "A", "daily"]] },
+      { sheet: "jd tasks", data: [["Code", "Title", "Frequency"], ["JD-002", "B", "daily"]] },
+    ], "company-1", "jd")).toThrow(/Multiple sheets match "JD Tasks"/i);
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro_Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "cendro metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "A", "daily"]] },
+    ], "company-1", "jd")).toThrow(/Multiple sheets match "Cendro Metadata"/i);
   });
 
   test("accepts unambiguous ISO UTC due dates and single-digit hours", () => {
