@@ -1105,7 +1105,11 @@ export const createJd = mutation({
     const now = Date.now();
     const reference = await nextReference(ctx, args.companyId, "jd");
     const calendar = await loadWorkCalendar(ctx, args.companyId);
-    const id = await ctx.db.insert("jdTasks", { companyId: args.companyId, reference, title, description: cleanOptionalText(args.description), notes: cleanOptionalText(args.notes), time: cleanOptionalText(args.time), quantity: cleanOptionalQuantity(args.quantity), ...schedule, cycleStartedAt: now, status: "due", statusCycleStart: effectiveCurrentJdCycle(calendar, schedule, now, company.timeZone).start, evidenceRequired: args.evidenceRequired === true ? true : undefined, confirmerMembershipId: args.confirmerMembershipId ?? undefined, assigneeMembershipIds: args.assigneeMembershipIds, createdByMembershipId: membership._id, createdAt: now, updatedAt: now });
+    const cycle = effectiveCurrentJdCycle(calendar, schedule, now, company.timeZone);
+    // A chosen cycle starts on the previewed schedule, including an extended deadline.
+    // Calendar defaults retain their existing activation date.
+    const cycleStartedAt = schedule.cycleEndMonthDay === undefined ? now : cycle.start;
+    const id = await ctx.db.insert("jdTasks", { companyId: args.companyId, reference, title, description: cleanOptionalText(args.description), notes: cleanOptionalText(args.notes), time: cleanOptionalText(args.time), quantity: cleanOptionalQuantity(args.quantity), ...schedule, cycleStartedAt, status: "due", statusCycleStart: cycle.start, evidenceRequired: args.evidenceRequired === true ? true : undefined, confirmerMembershipId: args.confirmerMembershipId ?? undefined, assigneeMembershipIds: args.assigneeMembershipIds, createdByMembershipId: membership._id, createdAt: now, updatedAt: now });
     await logTaskActivity(ctx, { companyId: args.companyId, taskType: "jd", taskId: id, actorMembershipId: membership._id, event: "created", createdAt: now });
     await ctx.db.insert("auditEvents", { companyId: args.companyId, actorUserId: user._id, action: "jd_task.create", targetType: "jdTask", targetId: id, createdAt: now });
     return id;

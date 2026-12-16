@@ -380,6 +380,10 @@ describe("JD task cycle behavior", () => {
     const { task } = await admin.query(api.tasks.getJd, { companyId, taskId });
     expect(task.state).toMatchObject({ currentCycleStart: preview.start, currentCycleEnd: preview.end, dueAt: preview.dueAt });
     expect(nextJdCycleStart(preview.end, schedule, "Asia/Karachi")).toBe(utc(2027, 3, 30, 19));
+
+    vi.setSystemTime(preview.dueAt);
+    await t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
+    expect(await missedRecords(t, taskId)).toMatchObject([{ cycleStart: preview.start, cycleEnd: preview.dueAt }]);
   });
 
   test("a yearly task can end its cycle on 30 June instead of 31 December", async () => {
