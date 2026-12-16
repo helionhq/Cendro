@@ -984,7 +984,7 @@ describe("dashboard period breakdowns", () => {
     const dashboard = await t.withIdentity(identity("admin")).query(api.analytics.dashboard, { companyId, now, period: monthPeriod(now), membershipId: employeeMembershipId });
     expect(dashboard.scope).toBe("self");
     expect(dashboard.employee).toEqual({ membershipId: employeeMembershipId, name: "Employee", departments: "Ops", branches: "North" });
-    expect(dashboard.jd.notDone).toEqual([{ taskId: jdTaskId, reference: "JD-0400", title: "Missed daily", recurrence: "daily", dueDate: dateField(yesterday.start), status: "missed" }]);
+    expect(dashboard.jd.notDone).toEqual([{ cycleKey: expect.any(String), taskId: jdTaskId, reference: "JD-0400", title: "Missed daily", recurrence: "daily", dueDate: dateField(yesterday.start), status: "missed" }]);
     expect(dashboard.jd.employees).toEqual([]);
     expect(dashboard.tasks.employees).toEqual([]);
   });

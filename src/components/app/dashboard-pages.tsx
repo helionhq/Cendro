@@ -461,7 +461,7 @@ function JdNotDoneCard({ rows, total }: { rows: JdNotDone[]; total: number }) {
             <div>Status</div>
           </div>
           {rows.map((row) => (
-            <div key={`${row.taskId}-${row.dueDate}`} className={cn(grid, tableRowClass)}>
+            <div key={`${row.taskId}-${row.cycleKey}`} className={cn(grid, tableRowClass)}>
               <div className="whitespace-nowrap text-[12.5px] text-[var(--ink-secondary)]">{weekdayDayMonth(row.dueDate)}</div>
               <div className="min-w-0">
                 <div className="truncate text-[var(--ink)]">{row.title}</div>

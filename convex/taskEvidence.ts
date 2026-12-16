@@ -108,6 +108,7 @@ export async function storeTaskEvidence(
     taskType: EvidenceTaskType;
     taskId: string;
     cycleStart?: number;
+    scheduleVersion?: number;
     createdByMembershipId: Id<"companyMemberships">;
     now: number;
     evidence: ValidatedEvidence;
@@ -123,7 +124,8 @@ export async function storeTaskEvidence(
     companyId: args.companyId,
     taskType: args.taskType,
     taskId: args.taskId,
-    ...(args.cycleStart !== undefined ? { cycleStart: args.cycleStart } : {}),
+    cycleStart: args.cycleStart,
+    scheduleVersion: args.scheduleVersion,
     ...(args.evidence.text !== undefined ? { text: args.evidence.text } : {}),
     files,
     createdByMembershipId: args.createdByMembershipId,
@@ -135,7 +137,6 @@ export async function storeTaskEvidence(
   for (const claimId of new Set(args.evidence.files.map((file) => file.claimId))) {
     await ctx.db.delete(claimId);
   }
-  return evidenceId;
 }
 
 export async function activeTaskEvidence(
@@ -166,7 +167,7 @@ export async function retireTaskEvidenceAtCycle(
   now: number,
 ) {
   const active = await activeTaskEvidence(ctx, "jd", taskId, cycleStart);
-  if (active) await ctx.db.patch(active._id, { retiredAt: now });
+  if (active) await ctx.db.patch(active._id, { retiredAt: now, scheduleVersion: active.scheduleVersion ?? 0 });
 }
 
 async function deleteEvidenceRow(ctx: MutationCtx, row: Doc<"taskEvidence">) {
@@ -211,8 +212,14 @@ export async function deleteActiveTaskEvidence(
   for (const row of rows) await deleteEvidenceRow(ctx, row);
 }
 
-export async function deleteTaskEvidence(ctx: MutationCtx, evidenceId: Id<"taskEvidence">) {
-  const row = await ctx.db.get(evidenceId);
+export async function deleteJdSubmissionEvidence(ctx: MutationCtx, taskId: Id<"jdTasks">, cycleStart: number, version: number) {
+  // Only active legacy proof belongs to version zero. Older retired rows predate version tracking.
+  const row = await ctx.db.query("taskEvidence")
+    .withIndex("by_task_and_cycleStart", (q) => q.eq("taskType", "jd").eq("taskId", taskId).eq("cycleStart", cycleStart))
+    .filter((q) => version === 0
+      ? q.or(q.eq(q.field("scheduleVersion"), 0), q.and(q.eq(q.field("scheduleVersion"), undefined), q.eq(q.field("retiredAt"), undefined)))
+      : q.eq(q.field("scheduleVersion"), version))
+    .unique();
   if (row) await deleteEvidenceRow(ctx, row);
 }
 

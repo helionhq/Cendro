@@ -23,7 +23,7 @@ import { nextReference } from "./references";
 import {
   activeTaskEvidence,
   deleteActiveTaskEvidence,
-  deleteTaskEvidence,
+  deleteJdSubmissionEvidence,
   deleteTaskEvidenceBatch,
   evidenceInputValidator,
   evidenceMatchesSubmission,
@@ -77,14 +77,6 @@ export function requestedJdSchedule(current: JdSchedule | null, recurrence: JdRe
 }
 
 export async function resetJdSchedule(ctx: MutationCtx, task: Doc<"jdTasks">, schedule: JdSchedule, start: number, now: number) {
-  // Link proof submitted before requests stored an evidence ID, while its owner is unambiguous.
-  if (task.scheduleVersion === undefined && task.status === "awaiting_confirmation" && task.statusCycleStart !== undefined) {
-    const pending = await pendingConfirmationRequest(ctx, "jd", task._id, task.statusCycleStart, task);
-    if (pending && !pending.evidenceId) {
-      const evidence = await activeTaskEvidence(ctx, "jd", task._id, task.statusCycleStart);
-      if (evidence) await ctx.db.patch(pending._id, { evidenceId: evidence._id });
-    }
-  }
   await retireJdHistoryAtCycle(ctx, task._id, start, now);
   task.scheduleVersion = (task.scheduleVersion ?? 0) + 1;
   task.cycleStartedAt = start;
@@ -1303,14 +1295,13 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
   const previousStatus: TaskStatus = alreadyCompleted ? "completed" : task.statusCycleStart === cycle.start ? task.status : "due";
   if (status === "completed") {
     const activeEvidence = await activeTaskEvidence(ctx, "jd", taskId, cycle.start);
-    let evidenceId = activeEvidence?._id;
     if (activeEvidence) {
       if (evidence && !evidenceMatchesSubmission(activeEvidence, evidence)) {
         throw new ConvexError("This task was already completed with different evidence.");
       }
     } else if (evidence) {
       const validated = await validateEvidenceInput(ctx, { companyId, membershipId: membership._id, evidence, now });
-      evidenceId = await storeTaskEvidence(ctx, { companyId, taskType: "jd", taskId, cycleStart: cycle.start, createdByMembershipId: membership._id, now, evidence: validated });
+      await storeTaskEvidence(ctx, { companyId, taskType: "jd", taskId, cycleStart: cycle.start, scheduleVersion: task.scheduleVersion ?? 0, createdByMembershipId: membership._id, now, evidence: validated });
     } else if (task.evidenceRequired === true && !alreadyCompleted) {
       throw new ConvexError("Evidence is required to complete this task.");
     }
@@ -1321,9 +1312,7 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
     }
     if (confirmer !== undefined && !isConfirmer && !alreadyCompleted) {
       const pending = await pendingConfirmationRequest(ctx, "jd", taskId, cycle.start, task);
-      if (pending) {
-        if (!activeEvidence && evidenceId) await ctx.db.patch(pending._id, { evidenceId });
-      } else {
+      if (!pending) {
         await ctx.db.insert("taskConfirmationRequests", {
           companyId,
           taskType: "jd",
@@ -1332,7 +1321,6 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
           cycleEnd: occurrenceDeadline(calendar, task, cycle.end, timeZone) ?? cycle.end,
           recurrence: task.recurrence,
           scheduleVersion: task.scheduleVersion,
-          evidenceId,
           confirmerMembershipId: confirmer,
           submittedByMembershipId: membership._id,
           submittedAt: now,
@@ -1898,16 +1886,16 @@ export const sendBackTaskCompletion = mutation({
     if (!request) return null;
     if (request.companyId !== args.companyId || request.confirmerMembershipId !== membership._id) throw new ConvexError("Confirmation request not found.");
     const now = Date.now();
-    const jdTaskId = request.taskType === "jd" ? ctx.db.normalizeId("jdTasks", request.taskId) : null;
-    const jdTask = jdTaskId ? await ctx.db.get(jdTaskId) : null;
-    // Only the original schedule can safely delete unlinked proof by cycle start.
-    if (request.evidenceId) await deleteTaskEvidence(ctx, request.evidenceId);
-    else if (!jdTask || matchesJdSchedule(request, jdTask)) await deleteActiveTaskEvidence(ctx, request.taskType, request.taskId, request.cycleStart);
     if (request.taskType === "jd") {
-      const taskId = jdTaskId;
-      const task = jdTask;
+      const taskId = ctx.db.normalizeId("jdTasks", request.taskId);
+      const task = taskId ? await ctx.db.get(taskId) : null;
       if (taskId && task && task.companyId === args.companyId && request.cycleStart !== undefined) {
-        if (!matchesJdSchedule(request, task)) {
+        const current = matchesJdSchedule(request, task);
+        // Two unversioned schedules can share a start. Leave ambiguous proof alone.
+        if (current || request.scheduleVersion !== task.scheduleVersion) {
+          await deleteJdSubmissionEvidence(ctx, taskId, request.cycleStart, request.scheduleVersion ?? 0);
+        }
+        if (!current) {
           if (request.cycleEnd !== undefined) {
             await ctx.db.insert("jdTaskCycleRecords", { companyId: args.companyId, jdTaskId: taskId, cycleStart: request.cycleStart, cycleEnd: request.cycleEnd, status: "missed", recordedAt: now, retiredAt: now });
           }
@@ -1924,6 +1912,7 @@ export const sendBackTaskCompletion = mutation({
         }
       }
     } else {
+      await deleteActiveTaskEvidence(ctx, "one_time", request.taskId);
       const taskId = ctx.db.normalizeId("oneTimeTasks", request.taskId);
       const task = taskId ? await ctx.db.get(taskId) : null;
       if (taskId && task && task.companyId === args.companyId && task.status === "awaiting_confirmation") {

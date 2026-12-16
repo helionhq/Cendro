@@ -10,7 +10,7 @@ export type JdLedgerRows = {
   missed: Doc<"jdTaskCycleRecords">[];
   pending: Doc<"taskConfirmationRequests">[];
 };
-export type JdOutcome = { start: number; dueAt: number; retired: boolean; status: "done" | "missed" | "waiting" };
+export type JdOutcome = { start: number; dueAt: number; key: string; status: "done" | "missed" | "waiting" };
 type JdReportCount = Doc<"jdReportTotals">["counts"][number];
 type JdReportMonthCount = Doc<"jdReportTaskMonths">["counts"][number];
 
@@ -23,17 +23,11 @@ export function jdLedgerOutcomes(
   timeZone: string | null,
   rows: JdLedgerRows,
 ): JdOutcome[] {
-  const cycles = new Map<string, { start: number; retired: boolean; dueAt: number; completed: boolean }>();
-  const put = (start: number, dueAt: number, completed: boolean, retiredAt?: number) => {
-    const key = `${start}:${retiredAt ?? "current"}`;
-    const existing = cycles.get(key);
-    cycles.set(key, {
-      start,
-      retired: retiredAt !== undefined,
-      dueAt: existing?.completed && !completed ? existing.dueAt : dueAt,
-      completed: (existing?.completed ?? false) || completed,
-    });
-  };
+  const cycles = new Map<string, JdOutcome>();
+  function put(start: number, dueAt: number, status: JdOutcome["status"], identity: number | string = "current") {
+    const key = `${start}:${identity}`;
+    cycles.set(key, { start, dueAt, status, key });
+  }
 
   const cycleEndAt = (storedEnd: number | undefined, start: number, fallbackAt: number) =>
     storedEnd ?? (
@@ -42,23 +36,18 @@ export function jdLedgerOutcomes(
         : fallbackAt + 1
     );
 
-  const pendingStarts = new Set<number>();
+  // For the same cycle, a submission supersedes a miss and a completion supersedes both.
+  for (const record of rows.missed) put(record.cycleStart, record.cycleEnd - 1, "missed", record.retiredAt);
   for (const request of rows.pending) {
-    if (request.cycleStart === undefined || !matchesJdSchedule(request, task)) continue;
-    pendingStarts.add(request.cycleStart);
-    put(request.cycleStart, cycleEndAt(request.cycleEnd, request.cycleStart, request.submittedAt) - 1, false);
+    if (request.cycleStart === undefined) continue;
+    const current = matchesJdSchedule(request, task);
+    const end = current ? cycleEndAt(request.cycleEnd, request.cycleStart, request.submittedAt) : request.cycleEnd ?? request.submittedAt + 1;
+    put(request.cycleStart, end - 1, "waiting", current ? undefined : request._id);
   }
   for (const completion of rows.completions) {
-    put(completion.cycleStart, cycleEndAt(completion.cycleEnd, completion.cycleStart, completion.completedAt) - 1, true, completion.retiredAt);
+    put(completion.cycleStart, cycleEndAt(completion.cycleEnd, completion.cycleStart, completion.completedAt) - 1, "done", completion.retiredAt);
   }
-  for (const record of rows.missed) put(record.cycleStart, record.cycleEnd - 1, false, record.retiredAt);
-
-  return [...cycles.values()].map((cycle) => ({
-    start: cycle.start,
-    dueAt: cycle.dueAt,
-    retired: cycle.retired,
-    status: cycle.completed ? "done" : !cycle.retired && pendingStarts.has(cycle.start) ? "waiting" : "missed",
-  }));
+  return [...cycles.values()];
 }
 
 export function jdOutcomeCountableAt(outcome: Pick<JdOutcome, "start" | "dueAt" | "status">) {
