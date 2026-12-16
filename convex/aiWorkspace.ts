@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { analyticsScopedMembershipIds, memberFullName, requireMembership, scopedMembershipIds, taskHasVisibleAssignee } from "./permissions";
+import { analyticsScopedMembershipIds, memberFullName, requireCompanyAccess, scopedMembershipIds, taskHasVisibleAssignee } from "./permissions";
 import { takeWithOverflow } from "./queryLimits";
 
 const performancePeopleLimit = 20;
@@ -21,7 +21,7 @@ async function peopleRows(ctx: QueryCtx, companyId: Id<"companies">, ids: Set<Id
 export const context = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, company, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, company, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     if (!capabilities.has("ai:use")) {
       throw new ConvexError("You do not have access to AI capabilities.");
     }
@@ -54,7 +54,7 @@ export const context = query({
 export const performanceSummary = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     if (!capabilities.has("ai:use")) {
       throw new ConvexError("You do not have access to AI capabilities.");
     }

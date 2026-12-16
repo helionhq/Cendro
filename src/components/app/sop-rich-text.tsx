@@ -221,7 +221,6 @@ function setBlockTag(editor: HTMLElement, tagName: "p" | "h1") {
 
 export function SopRichTextViewer({ value, placeholder }: { value: string; placeholder?: string }) {
   if (!richTextPlainText(value)) return <p className="text-[14px] leading-7 text-[var(--ink-faint)]">{placeholder}</p>;
-  // markdownToRichHtml escapes user text before reintroducing the limited tags rendered here.
   return <div className="sop-rich-content" dangerouslySetInnerHTML={{ __html: markdownToRichHtml(value) }} />;
 }
 

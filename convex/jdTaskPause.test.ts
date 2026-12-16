@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { createAuthzFixture } from "./authz.fixture";
 import { defaultRoleCapabilities } from "../src/lib/permissions";
 
+const missedRecords = (f: Awaited<ReturnType<typeof createAuthzFixture>>, taskId: Id<"jdTasks">) =>
+  f.t.run((ctx) => ctx.db.query("jdTaskCycleRecords").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId)).order("desc").collect());
 const utc = (day: number, hour = 12) => Date.UTC(2026, 5, day, hour);
 const paginationOpts = { numItems: 100, cursor: null };
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(utc(1)); });
@@ -17,44 +20,39 @@ test("pause preserves history and suppresses discovery, counts and cycles; resum
   const admin = f.asUser("adminA");
   const companyId = f.companyA;
   const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Daily check", recurrence: "daily", assigneeMembershipIds: [f.employee1M] });
-  await admin.mutation(api.tasks.completeJd, { companyId, taskId, note: "Keep this history" });
+  await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
   await admin.mutation(api.tasks.addComment, { companyId, taskType: "jd", taskId, body: "Keep this discussion" });
   vi.setSystemTime(utc(3));
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: true });
-  // Recurrence changes can retire a pre-pause completion before the delayed
-  // old-grid snapshot runs. That completed work must not become missed.
   await admin.mutation(api.tasks.updateJdFields, { companyId, taskId, recurrence: "weekly" });
   await admin.mutation(api.tasks.updateJdFields, { companyId, taskId, recurrence: "daily" });
-  // Retrying pause must not add events or advance the suspension timestamp.
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: true });
   expect((await admin.query(api.tasks.listJdRows, { companyId, paginationOpts })).page).toEqual([]);
   const paused = await admin.query(api.tasks.listJdRows, { companyId, paused: true, paginationOpts });
   expect(paused.page).toMatchObject([{ _id: taskId, canResume: true, state: { status: "Inactive", dueAt: null, isOverdue: false } }]);
   expect((await admin.query(api.analytics.summary, { companyId })).jdTaskCount).toBe(0);
   expect((await admin.query(api.tasks.searchJd, { companyId, query: "Daily" })).tasks).toEqual([]);
-  // Exports keep inactive rows and flag them instead of hiding them.
   expect((await admin.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts })).page).toMatchObject([{ title: "Daily check", isActive: false }]);
   expect((await admin.query(api.tasks.aiListVisible, { companyId, kind: "jd", status: "all", limit: 30 })).rows).toEqual([]);
-  await expect(f.asUser("employeeA1").mutation(api.tasks.completeJd, { companyId, taskId })).rejects.toThrow("Make this task active");
+  await expect(f.asUser("employeeA1").mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId })).rejects.toThrow("Make this task active");
   const pausedDashboard = await admin.query(api.analytics.dashboard, { companyId, now: utc(3), period: { unit: "month", date: "2026-06-03" } });
   expect(pausedDashboard.jd).toMatchObject({ due: 0, missed: 0 });
-  vi.setSystemTime(utc(20)); // Saturday: next working occurrence is Monday June 22.
+  vi.setSystemTime(utc(20));
   await f.t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
   await f.t.mutation(internal.tasks.catchUpMissedJdCycles, { taskId });
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: false });
-  // Even the pre-pause scheduled work executing after resume is frozen at June 3.
   await f.t.finishAllScheduledFunctions(() => vi.runAllTimers());
-  let records = await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId });
+  let records = await missedRecords(f, taskId);
   expect(records.map((row) => row.cycleStart)).toEqual([utc(2, 0)]);
   const detail = await admin.query(api.tasks.getJd, { companyId, taskId });
   expect(detail.task).toMatchObject({ cycleStartedAt: utc(22, 0), state: { currentCycleStart: utc(22, 0), rawStatus: "due", isOverdue: false } });
   expect(detail.task.pausedAt).toBeUndefined();
-  expect((await admin.query(api.tasks.listComments, { companyId, taskType: "jd", taskId, paginationOpts })).page[0].body).toBe("Keep this discussion");
+  expect(await f.t.run((ctx) => ctx.db.query("taskComments").withIndex("by_task", (q) => q.eq("taskType", "jd").eq("taskId", taskId)).collect())).toMatchObject([{ body: "Keep this discussion" }]);
   const completions = await f.t.run((ctx) => ctx.db.query("jdTaskCompletions").collect());
-  expect(completions).toMatchObject([{ jdTaskId: taskId, cycleStart: utc(1, 0), note: "Keep this history" }]);
+  expect(completions).toMatchObject([{ jdTaskId: taskId, cycleStart: utc(1, 0) }]);
   vi.setSystemTime(utc(23));
   await f.t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
-  records = await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId });
+  records = await missedRecords(f, taskId);
   expect(records.map((row) => row.cycleStart)).toEqual([utc(22, 0), utc(2, 0)]);
   const events = await f.t.run((ctx) => ctx.db.query("taskActivityLogs").collect());
   expect(events.filter((event) => event.event === "paused")).toHaveLength(1);
@@ -83,7 +81,6 @@ test("pause and resume permissions are independent, scoped on every row and atom
   await expect(pause([outside])).rejects.toThrow("access");
   await pause([own], false);
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [own, outside], paused: true });
-  // The paused filter keeps the viewer's existing managed/self visibility.
   expect((await manager.query(api.tasks.listJdRows, { companyId, paused: true, paginationOpts })).page.map((row) => row._id)).toEqual([own]);
   expect((await f.asUser("employeeA2").query(api.tasks.listJdRows, { companyId, paused: true, paginationOpts })).page.map((row) => row._id)).toEqual([outside]);
   await expect(pause([own, own], false)).rejects.toThrow("unique");
@@ -99,19 +96,17 @@ test("a pre-pause recurrence snapshot never misses a shifted deadline during sus
   });
   const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Shifted deadline", recurrence: "weekly", assigneeMembershipIds: [f.employee1M] });
   vi.setSystemTime(utc(8));
-  // Last week's Sunday deadline shifts to the end of Tuesday June 9.
   await admin.mutation(api.tasks.updateJdFields, { companyId, taskId, recurrence: "daily" });
   vi.setSystemTime(utc(8, 13));
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: true });
   vi.setSystemTime(utc(10));
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: false });
-  // Delayed jobs may not run until after more lifecycle transitions.
   vi.setSystemTime(utc(11));
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: true });
   vi.setSystemTime(utc(12));
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: false });
   await f.t.finishAllScheduledFunctions(() => vi.runAllTimers());
-  const records = await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId });
+  const records = await missedRecords(f, taskId);
   expect(records.map((row) => row.cycleStart)).toEqual([utc(10, 0)]);
 });
 
@@ -128,7 +123,6 @@ test("paused rows cannot consume the active AI scan or dashboard task budget", a
   const list = await admin.query(api.tasks.aiListVisible, { companyId, kind: "jd", status: "all", limit: 30 });
   expect(list).toMatchObject({ rows: [{ reference: "JD-001", title: "Active check" }], truncated: false });
   expect((await admin.query(api.analytics.summary, { companyId })).jdTaskCount).toBe(1);
-  // Inactive rows ride along in exports even though they are hidden elsewhere.
   const exported = await admin.query(api.tasks.exportRows, { companyId, kind: "jd", paginationOpts: { numItems: 600, cursor: null } });
   expect(exported.page).toHaveLength(502);
   expect(exported.page.filter((row) => "isActive" in row && row.isActive)).toMatchObject([{ reference: "JD-001" }]);
@@ -152,13 +146,11 @@ test("resuming onto a new grid keeps old misses separate from the new current cy
   await f.t.finishAllScheduledFunctions(() => vi.runAllTimers());
   vi.setSystemTime(utc(30));
   const dashboard = await admin.query(api.analytics.dashboard, { companyId, now: utc(30), period: { unit: "month", date: "2026-06-30" } });
-  // Two genuinely missed daily occurrences; the monthly cycle is due after
-  // today, so it is not counted yet.
   expect(dashboard.jd).toMatchObject({ due: 2, missed: 2 });
-  expect(await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId })).toHaveLength(2);
+  expect(await missedRecords(f, taskId)).toHaveLength(2);
   vi.setSystemTime(Date.UTC(2026, 6, 2, 12));
   await f.t.mutation(internal.tasks.recordMissedJdCyclesBatch, {});
-  expect(await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId })).toHaveLength(3);
+  expect(await missedRecords(f, taskId)).toHaveLength(3);
 });
 
 test("retired completion and missed rows count as one old cycle without completing the new grid", async () => {
@@ -169,10 +161,8 @@ test("retired completion and missed rows count as one old cycle without completi
     await ctx.db.insert("companyCalendars", { companyId, workingDays: [0, 1, 2, 3, 4, 5, 6], updatedAt: utc(1) });
   });
   const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Completed history", recurrence: "weekly", assigneeMembershipIds: [f.employee1M] });
-  await admin.mutation(api.tasks.completeJd, { companyId, taskId });
+  await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
   vi.setSystemTime(utc(8));
-  // Legacy data can contain a stale missed record alongside the actual
-  // completion. The edit must retain both rows, but count the work only once.
   await f.t.run(async (ctx) => {
     await ctx.db.insert("jdTaskCycleRecords", { companyId, jdTaskId: taskId, cycleStart: utc(1, 0), cycleEnd: utc(8, 0), status: "missed", recordedAt: utc(8) });
   });
@@ -180,11 +170,10 @@ test("retired completion and missed rows count as one old cycle without completi
   await f.t.finishAllScheduledFunctions(() => vi.runAllTimers());
   vi.setSystemTime(utc(30));
   const dashboard = await admin.query(api.analytics.dashboard, { companyId, now: utc(30), period: { unit: "month", date: "2026-06-30" } });
-  // One completed weekly cycle; the new monthly cycle is not due until July.
   expect(dashboard.jd).toMatchObject({ due: 1, done: 1, missed: 0 });
   expect(dashboard.buckets.reduce((sum, bucket) => sum + bucket.jd.due, 0)).toBe(1);
   expect((await admin.query(api.tasks.getJd, { companyId, taskId })).task.state.rawStatus).toBe("due");
-  expect(await admin.query(api.tasks.listJdCycleRecords, { companyId, taskId })).toMatchObject([{ retiredAt: utc(8) }]);
+  expect(await missedRecords(f, taskId)).toMatchObject([{ retiredAt: utc(8) }]);
 });
 
 test("preserved paused ledgers cannot exhaust the active dashboard report budget", { timeout: 30_000 }, async () => {
@@ -196,8 +185,6 @@ test("preserved paused ledgers cannot exhaust the active dashboard report budget
       await ctx.db.insert("jdTasks", { companyId, reference: `ACTIVE-${index}`, title: "Active", recurrence: "daily", cycleStartedAt: utc(1), status: "due", assigneeMembershipIds: [f.employee1M], createdByMembershipId: f.adminM, createdAt: utc(1), updatedAt: utc(1) });
     }
   });
-  // Forty paused year-old schedules retain genuine history exceeding the
-  // former company-wide scan cap; none belongs to these nine active ledgers.
   for (let index = 0; index < 40; index++) {
     await f.t.run(async (ctx) => {
       const taskId = await ctx.db.insert("jdTasks", { companyId, reference: `PAUSED-${index}`, title: "Paused history", recurrence: "daily", cycleStartedAt: utc(1), status: "due", pausedAt: utc(1), assigneeMembershipIds: [f.employee1M], createdByMembershipId: f.adminM, createdAt: utc(1) - 350 * 86_400_000, updatedAt: utc(1) });
@@ -207,7 +194,6 @@ test("preserved paused ledgers cannot exhaust the active dashboard report budget
       }
     });
   }
-  // Move past June 1 so each active daily task has one elapsed cycle to report.
   vi.setSystemTime(utc(2));
   const dashboard = await admin.query(api.analytics.dashboard, { companyId, now: utc(2), period: { unit: "year", date: "2026-06-02" } });
   expect(dashboard).toMatchObject({ jd: { due: 9, done: 0, missed: 9 }, isTruncated: false });
@@ -263,7 +249,7 @@ test("same-cycle resume and recurrence edits while paused never erase completion
     await ctx.db.insert("companyCalendars", { companyId, workingDays: [0, 1, 2, 3, 4, 5, 6], updatedAt: utc(1) });
   });
   const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Review", recurrence: "weekly", assigneeMembershipIds: [f.employee1M] });
-  await admin.mutation(api.tasks.completeJd, { companyId, taskId });
+  await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: true });
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: false });
   expect((await admin.query(api.tasks.getJd, { companyId, taskId })).task.state.rawStatus).toBe("completed");
@@ -273,12 +259,10 @@ test("same-cycle resume and recurrence edits while paused never erase completion
   expect(await f.t.run((ctx) => ctx.db.query("jdTaskCompletions").collect())).toMatchObject([{ retiredAt: expect.any(Number) }]);
   await admin.mutation(api.tasks.setJdPausedBulk, { companyId, taskIds: [taskId], paused: false });
   expect((await admin.query(api.tasks.getJd, { companyId, taskId })).task.state.rawStatus).toBe("due");
-  // A new completion can coexist with the preserved old-grid completion at
-  // the same start, and analytics must not merge the two schedules.
   vi.setSystemTime(utc(30));
   const dashboard = await admin.query(api.analytics.dashboard, { companyId, now: utc(30), period: { unit: "month", date: "2026-06-30" } });
   expect(dashboard.jd).toMatchObject({ done: 1, due: 1 });
-  await admin.mutation(api.tasks.completeJd, { companyId, taskId });
+  await admin.mutation(api.tasks.updateJdStatus, { status: "completed", companyId, taskId });
   expect((await admin.query(api.tasks.getJd, { companyId, taskId })).task.state.rawStatus).toBe("completed");
   expect(await f.t.run((ctx) => ctx.db.query("jdTaskCompletions").collect())).toHaveLength(2);
   const completedDashboard = await admin.query(api.analytics.dashboard, { companyId, now: utc(30), period: { unit: "month", date: "2026-06-30" } });

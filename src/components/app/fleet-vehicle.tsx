@@ -926,10 +926,6 @@ function timelineAlertTitle(kind: string, vehicleName: string) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Vehicle settings dialogs
-// ---------------------------------------------------------------------------
-
 function RenameVehicleDialog({
   companyId,
   vehicleId,

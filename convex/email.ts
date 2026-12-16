@@ -12,7 +12,6 @@ function escapeHtml(value: string) {
 export const sendInvitation = internalAction({
   args: { companyId: v.id("companies"), invitationId: v.id("invitations"), email: v.string(), role: v.string(), token: v.string() },
   handler: async (ctx, args) => {
-    // The invitation may have been cancelled between creation and this send.
     if ((await ctx.runQuery(internal.invitations.statusById, { invitationId: args.invitationId })) !== "pending") {
       return { skipped: true };
     }

@@ -34,14 +34,13 @@ import {
 } from "lucide-react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { DragDropProvider, useDroppable } from "@dnd-kit/react";
 import type { DragEndEvent } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { useCompany } from "@/components/app/company-context";
-import { DETAIL_DRAWER_CLOSE_MS } from "@/components/app/detail-drawer-motion";
 import { TaskCellPopover } from "@/components/app/task-cell-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -52,10 +51,6 @@ import { Switch } from "@/components/ui/switch";
 import { browserTimeZone, DEFAULT_TIME_ZONE, timeZoneOptions } from "@/lib/time-zones";
 import { cn, formatDate, initials } from "@/lib/utils";
 import { canAccessCompanyManagement, capabilityGroups, capabilityLabels, type Capability } from "@/lib/permissions";
-
-/* ============================================================== */
-/*  Types                                                          */
-/* ============================================================== */
 
 type MembershipCore = { _id: Id<"companyMemberships">; role: string; active: boolean; createdAt: number };
 type Scope = { branchIds: Id<"branches">[]; departmentIds: Id<"departments">[]; userMembershipIds: Id<"companyMemberships">[] };
@@ -141,10 +136,6 @@ function roleBadgeTone(name: string) {
   return roleTone[name] ?? "neutral";
 }
 
-/* ============================================================== */
-/*  Shared UI                                                      */
-/* ============================================================== */
-
 function MemberAvatar({ name, email, size = "sm" }: { name: string; email: string; size?: "sm" | "md" }) {
   const dim = size === "md" ? "h-7 w-7 text-[11px]" : "h-6 w-6 text-[10px]";
   return (
@@ -202,7 +193,7 @@ function SelectField<T extends string>({
       disabled={disabled}
       onChange={(event) => onChange(event.target.value as T)}
       className={cn(
-        "h-8 w-full rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2 text-[13px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] duration-150 hover:border-[var(--hairline-strong)] focus:border-[var(--focus-ring)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus-ring)_14%,transparent)] disabled:opacity-50",
+        "h-8 w-full rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2 text-[13px] text-[var(--ink)] outline-none transition-[border-color] duration-150 hover:border-[var(--hairline-strong)] focus:border-[var(--focus-ring)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus-ring)_14%,transparent)] disabled:opacity-50",
         className,
       )}
     >
@@ -311,10 +302,6 @@ function PeopleCellMenu<T extends string>({
   );
 }
 
-/* ============================================================== */
-/*  General tab                                                    */
-/* ============================================================== */
-
 function CompanyContentHeader({ tab }: { tab: TabValue }) {
   const copy = TAB_COPY[tab];
 
@@ -370,8 +357,6 @@ function GeneralTab({
   onRemoveHoliday: (holidayId: Id<"companyHolidays">) => Promise<void> | void;
 }) {
   const options = timeZoneOptions(timeZone);
-  // The saved preferred admin stays visible after they lose the ability to
-  // confirm, so the setting reads truthfully and can be cleared.
   const savedPreferredAdminId = data.company?.preferredAdminMembershipId ?? null;
   const savedPreferredAdmin = data.company?.preferredAdmin?._id === savedPreferredAdminId ? data.company?.preferredAdmin : null;
   const preferredAdminChoices = preferredAdminOptions && savedPreferredAdminId && !preferredAdminOptions.some((option) => option._id === savedPreferredAdminId)
@@ -485,9 +470,6 @@ const WEEKDAY_OPTIONS = [
   { value: 0, label: "Sunday" },
 ];
 
-// Stored holiday dates are calendar dates ("YYYY-MM-DD"), not instants:
-// formatting in UTC keeps the label on the stored day regardless of the
-// viewer's timezone.
 function formatCalendarDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
@@ -500,9 +482,6 @@ function formatMonthDay(value: string) {
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(date);
 }
 
-// Yearly ranges print as month-days ("Dec 24 – Jan 6") — the entered year is
-// ignored by the backend — with recurrence carried by the "Yearly" badge on the
-// row. One-time ranges compress shared year/month ("Dec 24 – 26, 2026").
 function holidayRangeLabel(holiday: CalendarHoliday) {
   const start = new Date(holiday.startDate);
   const end = new Date(holiday.endDate);
@@ -548,7 +527,6 @@ function WorkCalendarSection({
     const next = new Set(workingDays);
     if (on) next.add(day);
     else {
-      // Keep at least one working day; the backend rejects an empty list.
       if (next.size === 1) return;
       next.delete(day);
     }
@@ -685,10 +663,6 @@ function HolidayDialog({
   const [yearly, setYearly] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Seed the draft once per dialog session (keyed by the holiday id): the
-  // calendar is a live query, so an unrelated update to this row must not
-  // reset fields the user is mid-way through editing. sessionRef distinguishes
-  // successive opens of the same target for the stale-save guard in submit.
   const seededKeyRef = useRef<string | null>(null);
   const sessionRef = useRef(0);
   useEffect(() => {
@@ -707,9 +681,6 @@ function HolidayDialog({
     setSaving(false);
   }, [open, holiday]);
 
-  // The non-modal dialog leaves the page behind it in the tab order; inert it
-  // so keyboard and assistive-tech users stay inside the dialog. The DateField
-  // popover portals to body after this runs, so it stays reachable.
   useEffect(() => {
     if (!open) return;
     const inerted: HTMLElement[] = [];
@@ -726,12 +697,9 @@ function HolidayDialog({
   const submit = async () => {
     const trimmed = name.trim();
     if (!trimmed || !start || saving) return;
-    // A save from an earlier session must not close or update a dialog the
-    // user has since closed and reopened.
     const session = sessionRef.current;
     setSaving(true);
     try {
-      // Keep the dialog filled when the save fails so the entry isn't lost.
       if ((await onSave(trimmed, start, end || start, yearly)) && session === sessionRef.current) {
         onOpenChange(false);
       }
@@ -741,19 +709,13 @@ function HolidayDialog({
   };
 
   return (
-    // Non-modal on purpose: a modal dialog sets pointer-events:none on body
-    // and traps focus inside Dialog.Content, which would make DateField's
-    // body-portaled calendar popover unreachable by mouse and keyboard. The
-    // overlay, the inert background above, and the outside-interaction guards
-    // below keep the rest of the page inert and the dialog open, so it still
-    // behaves modally.
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={false}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -837,10 +799,6 @@ function HolidayDialog({
     </Dialog.Root>
   );
 }
-
-/* ============================================================== */
-/*  Structure tab                                                  */
-/* ============================================================== */
 
 const BRANCH_GROUP = "branches";
 const BRANCH_TYPE = "branch";
@@ -1015,15 +973,10 @@ function StructureTab({
   const [newBranchName, setNewBranchName] = useState("");
   const [newDeptByBranch, setNewDeptByBranch] = useState<Record<string, string>>({});
   const isDragging = useRef(false);
-  // In-flight optimistic structure ops: an unrelated overview update must not
-  // snap a just-dropped node back before its mutation commits.
   const pendingStructureOps = useRef(0);
-  // Set when an overview update arrives during a drag or pending op; the last
-  // settling op replays it so a skipped update cannot stay hidden forever.
   const skippedReseed = useRef(false);
   const [structureOpsDrained, setStructureOpsDrained] = useState(0);
 
-  // Re-seed from real-time data when no drag or pending save is in progress.
   useEffect(() => {
     if (isDragging.current || pendingStructureOps.current > 0) {
       skippedReseed.current = true;
@@ -1055,7 +1008,6 @@ function StructureTab({
     return map;
   }, [branches, departments]);
 
-  // Single pass over users; per-row lookups become map reads.
   const memberCounts = useMemo(() => {
     const byBranch = new Map<string, number>();
     const byDepartment = new Map<string, number>();
@@ -1086,9 +1038,6 @@ function StructureTab({
     });
   }
 
-  // Deletes feel instant: once confirmed, the node leaves the local tree
-  // immediately and comes back if the mutation rejects. Confirm before
-  // mutating local state — a cancelled confirm resolves without deleting.
   async function deleteBranchOptimistic(branchId: Id<"branches">) {
     if (!window.confirm("Delete this branch? Departments and assignments must be removed first.")) return;
     const previousBranches = branches;
@@ -1166,7 +1115,6 @@ function StructureTab({
       const { source, target } = event.operation;
       if (!source) return;
 
-      // Dropped onto a branch drop zone → append only departments to that branch.
       if (target?.data?.kind === "branchZone") {
         if (source.data?.kind !== DEPT_TYPE) return;
         void commitDepartmentToBranch(source.id as Id<"departments">, target.data.branchId as Id<"branches">);
@@ -1175,7 +1123,6 @@ function StructureTab({
 
       if (!isSortable(source)) return;
 
-      // Branch reorder (top-level group).
       if (source.data?.kind === BRANCH_TYPE) {
         if (source.initialGroup !== BRANCH_GROUP || source.initialIndex === source.index) return;
         const previousBranches = branches;
@@ -1185,15 +1132,12 @@ function StructureTab({
         return;
       }
 
-      // Department move (within or across branches).
       if (source.data?.kind !== DEPT_TYPE) return;
       const fromBranch = source.initialGroup as Id<"branches">;
       const toBranch = source.group as Id<"branches">;
       if (!fromBranch || !toBranch) return;
       void commitDepartmentSort(source.id as Id<"departments">, fromBranch, toBranch, source.index);
     } finally {
-      // A cancelled or no-op drop never reaches withStructureOp — replay any
-      // overview update skipped during the drag once nothing is pending.
       if (skippedReseed.current && pendingStructureOps.current === 0) setStructureOpsDrained((tick) => tick + 1);
     }
   }
@@ -1314,10 +1258,6 @@ function StructureTab({
   );
 }
 
-/* ============================================================== */
-/*  Edit member name dialog                                        */
-/* ============================================================== */
-
 function EditMemberNameDialog({
   open,
   onOpenChange,
@@ -1365,11 +1305,11 @@ function EditMemberNameDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(480px,94dvh)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -1439,10 +1379,6 @@ function EditMemberNameDialog({
     </Dialog.Root>
   );
 }
-
-/* ============================================================== */
-/*  People tab                                                     */
-/* ============================================================== */
 
 type PeopleView = "members" | "invited";
 
@@ -1645,10 +1581,6 @@ function PeopleTab({
   );
 }
 
-/* ============================================================== */
-/*  Roles tab                                                      */
-/* ============================================================== */
-
 type RoleDraft = { name: string; capabilities: Set<Capability> };
 
 function RoleCapabilityPicker({
@@ -1749,11 +1681,11 @@ function RoleDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(720px,94dvh)] w-[min(680px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(720px,94dvh)] w-[min(680px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -1989,10 +1921,6 @@ function RolesTab({
   );
 }
 
-/* ============================================================== */
-/*  Invite dialog                                                  */
-/* ============================================================== */
-
 function InviteDialog({
   open,
   onOpenChange,
@@ -2021,7 +1949,6 @@ function InviteDialog({
     }
   }, [open, data.roles]);
 
-  // Reset department when branch changes (departments are scoped to branches)
   useEffect(() => {
     if (!branchId) {
       setDepartmentId("");
@@ -2063,11 +1990,11 @@ function InviteDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="motion-dialog-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[min(560px,94dvh)] w-[min(480px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
+          className="motion-dialog-panel fixed left-1/2 top-1/2 z-50 flex max-h-[min(560px,94dvh)] w-[min(480px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-elevated)]"
         >
           <div className="flex items-start justify-between border-b border-[var(--hairline)] px-5 py-4">
             <div>
@@ -2152,10 +2079,6 @@ function InviteDialog({
   );
 }
 
-/* ============================================================== */
-/*  Member access dialog                                           */
-/* ============================================================== */
-
 type AccessDraft = {
   role: string;
   branchIds: Id<"branches">[];
@@ -2209,7 +2132,7 @@ function PermissionMultiSelectPopover<T extends string>({
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [rect, setRect] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [rect, setRect] = useState<{ top: number; left: number; width: number; side: "top" | "bottom" } | null>(null);
   const selectedSet = new Set(selected);
 
   function measure() {
@@ -2219,8 +2142,9 @@ function PermissionMultiSelectPopover<T extends string>({
     const left = Math.min(Math.max(12, bounds.left), Math.max(12, window.innerWidth - width - 12));
     const below = bounds.bottom + 6;
     const above = Math.max(12, bounds.top - 326);
-    const top = below + 326 > window.innerHeight && bounds.top > 326 ? above : Math.min(below, Math.max(12, window.innerHeight - 120));
-    setRect({ top, left, width });
+    const flipped = below + 326 > window.innerHeight && bounds.top > 326;
+    const top = flipped ? above : Math.min(below, Math.max(12, window.innerHeight - 120));
+    setRect({ top, left, width, side: flipped ? "top" : "bottom" });
   }
 
   useEffect(() => {
@@ -2256,7 +2180,7 @@ function PermissionMultiSelectPopover<T extends string>({
       {open && rect && (
         <>
           <button type="button" aria-label="Close menu" className="task-cell-popover-backdrop" onClick={(event) => { event.stopPropagation(); setOpen(false); }} />
-          <div className="task-cell-popover task-cell-popover-scroll" style={{ top: rect.top, left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+          <div className="task-cell-popover task-cell-popover-scroll" data-side={rect.side} style={{ top: rect.top, left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
             <div className="task-cell-popover-header">{header}</div>
             <div className="task-cell-popover-body">
               {options.length === 0 ? (
@@ -2305,8 +2229,7 @@ function MemberAccessDialog({
   canManageUsers: boolean;
 }) {
   const reduceMotion = useReducedMotion();
-  const [closing, setClosing] = useState(false);
-  const closeTimerRef = useRef<number | null>(null);
+  const [lastUser, setLastUser] = useState<UserRow | undefined>(user);
   const [draft, setDraft] = useState<AccessDraft>(() =>
     user
       ? draftFromUser(user)
@@ -2318,19 +2241,14 @@ function MemberAccessDialog({
 
   useEffect(() => {
     if (open && user) {
+      setLastUser(user);
       setDraft(draftFromUser(user));
       setError(null);
-      setClosing(false);
     }
   }, [open, user]);
 
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
-    };
-  }, []);
-
-  if (!user) return null;
+  const activeUser = user ?? lastUser;
+  if (!activeUser) return null;
 
   const branches = data.branches.map((branch) => ({ id: branch._id, label: branch.name }));
   const selectedBranchIds = new Set(draft.branchIds);
@@ -2342,7 +2260,7 @@ function MemberAccessDialog({
       helper: data.branches.find((branch) => branch._id === department.branchId)?.name,
     }));
   const people = data.users
-    .filter((row) => row.membership._id !== user.membership._id)
+    .filter((row) => row.membership._id !== activeUser.membership._id)
     .map((row) => ({ id: row.membership._id, label: row.user.name || row.user.email, helper: row.membership.role }));
   const roleNames = new Set(data.roles.map((role) => role.name));
   roleNames.add(draft.role);
@@ -2366,17 +2284,6 @@ function MemberAccessDialog({
     .filter((name): name is string => Boolean(name));
   const branchText = branchNames.length === 0 ? "No branch" : branchNames.length === 1 ? branchNames[0] : `${branchNames.length} branches`;
   const departmentText = draft.branchIds.length === 0 ? "Select branch first" : departmentNames.length === 0 ? "No department" : departmentNames.length === 1 ? departmentNames[0] : `${departmentNames.length} departments`;
-
-  function closeAccess() {
-    if (closing) return;
-    setClosing(true);
-    if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      onOpenChange(false);
-      setClosing(false);
-    }, DETAIL_DRAWER_CLOSE_MS);
-  }
 
   function queueSave(enabled: boolean, run: (currentUser: UserRow) => Promise<void>, message: string) {
     if (!enabled || !user) return;
@@ -2428,42 +2335,61 @@ function MemberAccessDialog({
     });
   }
 
+  const drawerHidden = reduceMotion
+    ? { opacity: 0, pointerEvents: "none" as const }
+    : { transform: "translateX(32px)", opacity: 0, pointerEvents: "none" as const };
+  const drawerVisible = reduceMotion
+    ? { opacity: 1, pointerEvents: "auto" as const }
+    : { transform: "translateX(0px)", opacity: 1, pointerEvents: "auto" as const, transitionEnd: { transform: "none" } };
+
   return (
-    <Dialog.Root open={open} onOpenChange={(nextOpen) => { if (nextOpen) onOpenChange(true); else closeAccess(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-transparent" />
-        <Dialog.Content
-          asChild
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onInteractOutside={(e) => e.preventDefault()}
-        >
-          <motion.aside
-            className="task-drawer !fixed"
-            initial={reduceMotion ? { opacity: 0 } : { x: 32, opacity: 0 }}
-            animate={closing ? (reduceMotion ? { opacity: 0 } : { x: 32, opacity: 0 }) : (reduceMotion ? { opacity: 1 } : { x: 0, opacity: 1 })}
-            transition={reduceMotion ? { duration: 0.1 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-          >
-            <div className="task-drawer-inner">
-              <div className="mx-auto flex min-h-full w-full max-w-[560px] flex-col px-6 py-7 md:px-9 md:py-8">
-                <div className="peek-bar -mt-7 -mx-6 px-2 md:-mt-8 md:-mx-9 md:px-3">
-                  <button type="button" className="task-icon-btn" aria-label="Close access settings" onClick={closeAccess}>
-                    <ChevronsRight className="h-5 w-5" />
-                  </button>
-                </div>
-
-                <div className="pt-6">
-                  <Dialog.Title className="text-[26px] font-bold leading-tight tracking-[-0.025em] text-[var(--ink)]">Access</Dialog.Title>
-                  <Dialog.Description className="sr-only">Manage role, team placement, and managed scope for {user.user.name || user.user.email}</Dialog.Description>
-                </div>
-
-                <section className="task-section !mt-8">
-                  <div className="prop-list">
-                    <div className="prop-row">
-                      <span className="prop-label"><UserCog className="h-3.5 w-3.5" />Role</span>
-                      <div className="prop-value">
-                        <PeopleCellMenu value={draft.role} options={roleOptions} onChange={updateRole} ariaLabel={`Change role for ${user.user.name || user.user.email}`} disabled={!canManageRoles} renderValue={(option) => <Badge tone={roleBadgeTone(option?.value ?? draft.role)}>{option?.label ?? draft.role}</Badge>} />
-                      </div>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <AnimatePresence>
+        {open && (
+          <Dialog.Portal key="member-access-portal" forceMount>
+            <Dialog.Overlay asChild forceMount>
+              <motion.div
+                className="fixed inset-0 z-40 bg-transparent"
+                initial={{ opacity: 0, pointerEvents: "none" }}
+                animate={{ opacity: 1, pointerEvents: "auto" }}
+                exit={{ opacity: 0, pointerEvents: "none" }}
+                transition={{ duration: 0.12 }}
+              />
+            </Dialog.Overlay>
+            <Dialog.Content
+              asChild
+              forceMount
+              onPointerDownOutside={(e) => e.preventDefault()}
+              onInteractOutside={(e) => e.preventDefault()}
+            >
+              <motion.aside
+                className="task-drawer !fixed"
+                initial={drawerHidden}
+                animate={drawerVisible}
+                exit={drawerHidden}
+                transition={reduceMotion ? { duration: 0.12 } : { duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
+              >
+                <div className="task-drawer-inner">
+                  <div className="mx-auto flex min-h-full w-full max-w-[560px] flex-col px-6 py-7 md:px-9 md:py-8">
+                    <div className="peek-bar -mt-7 -mx-6 px-2 md:-mt-8 md:-mx-9 md:px-3">
+                      <button type="button" className="task-icon-btn" aria-label="Close access settings" onClick={() => onOpenChange(false)}>
+                        <ChevronsRight className="h-5 w-5" />
+                      </button>
                     </div>
+
+                    <div className="pt-6">
+                      <Dialog.Title className="text-[26px] font-bold leading-tight tracking-[-0.025em] text-[var(--ink)]">Access</Dialog.Title>
+                      <Dialog.Description className="sr-only">Manage role, team placement, and managed scope for {activeUser.user.name || activeUser.user.email}</Dialog.Description>
+                    </div>
+
+                    <section className="task-section !mt-8">
+                      <div className="prop-list">
+                        <div className="prop-row">
+                          <span className="prop-label"><UserCog className="h-3.5 w-3.5" />Role</span>
+                          <div className="prop-value">
+                            <PeopleCellMenu value={draft.role} options={roleOptions} onChange={updateRole} ariaLabel={`Change role for ${activeUser.user.name || activeUser.user.email}`} disabled={!canManageRoles} renderValue={(option) => <Badge tone={roleBadgeTone(option?.value ?? draft.role)}>{option?.label ?? draft.role}</Badge>} />
+                          </div>
+                        </div>
                     <div className="prop-row">
                       <span className="prop-label"><Building2 className="h-3.5 w-3.5" />Branch</span>
                       <div className="prop-value truncate">
@@ -2518,16 +2444,14 @@ function MemberAccessDialog({
                 )}
               </div>
             </div>
-          </motion.aside>
-        </Dialog.Content>
-      </Dialog.Portal>
+              </motion.aside>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
+      </AnimatePresence>
     </Dialog.Root>
   );
 }
-
-/* ============================================================== */
-/*  Sidebar nav                                                    */
-/* ============================================================== */
 
 function CompanySidebar({ tab, setTab, tabs }: { tab: TabValue; setTab: (value: TabValue) => void; tabs: typeof TABS }) {
   return (
@@ -2555,10 +2479,6 @@ function CompanySidebar({ tab, setTab, tabs }: { tab: TabValue; setTab: (value: 
     </aside>
   );
 }
-
-/* ============================================================== */
-/*  Skeleton                                                       */
-/* ============================================================== */
 
 function CompanySkeleton() {
   return (
@@ -2588,10 +2508,6 @@ function CompanySkeleton() {
     </div>
   );
 }
-
-/* ============================================================== */
-/*  Page                                                           */
-/* ============================================================== */
 
 export default function Company() {
   const { activeCompanyId, active } = useCompany();
@@ -2637,7 +2553,6 @@ export default function Company() {
       } as any);
     }
   });
-  // Only members who can confirm tasks can be the preferred admin.
   const confirmers = useQuery(
     api.tasks.eligibleConfirmers,
     activeCompanyId && active?.capabilities.includes("company:manage_settings") ? { companyId: activeCompanyId } : "skip",
@@ -2659,7 +2574,6 @@ export default function Company() {
   const addHoliday = useMutation(api.workCalendar.addHoliday).withOptimisticUpdate((localStore, args) => {
     const current = localStore.getQuery(api.workCalendar.get, { companyId: args.companyId }) as WorkCalendarData | undefined;
     if (current) {
-      // Repeating ranges keep their entered order; one-time ranges normalize.
       const swap = args.recursYearly !== true && args.startDate > args.endDate;
       const startDate = swap ? args.endDate : args.startDate;
       const endDate = swap ? args.startDate : args.endDate;
@@ -2672,7 +2586,6 @@ export default function Company() {
   const updateHoliday = useMutation(api.workCalendar.updateHoliday).withOptimisticUpdate((localStore, args) => {
     const current = localStore.getQuery(api.workCalendar.get, { companyId: args.companyId }) as WorkCalendarData | undefined;
     if (current) {
-      // Same normalization the backend applies to one-time ranges.
       const swap = args.recursYearly !== true && args.startDate > args.endDate;
       const startDate = swap ? args.endDate : args.startDate;
       const endDate = swap ? args.startDate : args.endDate;
@@ -2821,8 +2734,6 @@ export default function Company() {
   const [error, setError] = useState<string | null>(null);
   const autoTimeZoneAttempts = useRef<Set<string>>(new Set());
 
-  // Each draft follows only its own stored field (and the company), so saving
-  // another setting such as the preferred admin keeps an unsaved draft.
   const overviewLoaded = data !== undefined;
   const loadedCompanyId = data?.company?._id;
   const storedCompanyName = data?.company?.name ?? active?.company.name ?? "";

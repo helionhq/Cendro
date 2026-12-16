@@ -104,7 +104,6 @@ export function publicPlace(place: Doc<"fleetPlaces">) {
   };
 }
 
-/** Bounded read of a company's places; archived rows are included on request. */
 export async function loadCompanyPlaces(
   ctx: QueryCtx | MutationCtx,
   companyId: Id<"companies">,
@@ -241,11 +240,6 @@ type SuggestionPoint = {
   vehicleId: Id<"fleetVehicles">;
 };
 
-/**
- * Frequent tracker-trip end points from the last 30 days that no place covers.
- * Clusters are centroids of stop points; the returned coordinate is the most
- * recent real observation so it lands on a road rather than an averaged gap.
- */
 export const suggestPlaces = query({
   args: { companyId: v.id("companies"), now: v.number() },
   handler: async (ctx, args) => {

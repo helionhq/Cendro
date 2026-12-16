@@ -315,12 +315,7 @@ function PendingThinkingIndicator() {
     <div className="mr-7 px-1 py-1 text-xs text-[var(--ink-muted)]">
       <div className="flex items-center gap-2 rounded-md px-1 py-1.5">
         <SpiralThinkingIcon />
-        <span className="font-medium">Thinking</span>
-        <span className="flex gap-0.5 text-[var(--ink-faint)]" aria-hidden="true">
-          <span className="animate-pulse">.</span>
-          <span className="animate-pulse [animation-delay:120ms]">.</span>
-          <span className="animate-pulse [animation-delay:240ms]">.</span>
-        </span>
+        <span className="font-medium">Thinking…</span>
       </div>
     </div>
   );
@@ -407,11 +402,11 @@ function ActivityPanel({ segment, open, onToggle }: { segment: ActivitySegment; 
         aria-expanded={open}
       >
         <span className="min-w-0 truncate font-medium group-hover:font-semibold">{header}</span>
-        <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${open ? "rotate-90" : ""}`} />
+        <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform duration-[var(--duration-popover)] ease-[var(--ease-out)] motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
         {segment.isLive && <span className="shrink-0 text-[11px] text-[var(--ink-faint)]">Working</span>}
       </button>
 
-      <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+      <div inert={!open} className={`grid transition-[grid-template-rows,opacity] duration-[200ms] ease-[var(--ease-out)] motion-reduce:transition-[opacity] ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"}`}>
         <div className="min-h-0 overflow-hidden">
           <div className="ml-[7px] mt-1.5 border-l border-[var(--hairline)] pl-4">
             <div className="space-y-3 pb-0.5">
@@ -617,8 +612,6 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
     }
   });
   const sessions = useQuery(api.aiChat.listSessions, { companyId });
-  // Reuse a stored session as soon as the (already subscribed) session list
-  // confirms it exists — no mutation round trip before history loads.
   const storedSessionId = resolvedSession?.companyId === companyId ? null : readStoredAiSession(companyId);
   const sessionId = resolvedSession?.companyId === companyId
     ? resolvedSession.sessionId
@@ -678,7 +671,6 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
     };
   }, [menuOpen]);
 
-
   useEffect(() => {
     let cancelled = false;
     const stored = readStoredAiSession(companyId);
@@ -692,8 +684,6 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
     };
   }, [companyId, getOrCreate]);
 
-  // Only the latest message goes over the wire; the server rebuilds history
-  // from Convex, so earlier attachment data URLs are not re-uploaded per send.
   const transport = useMemo(() => new DefaultChatTransport({
     api: "/api/ai/chat",
     body: { companyId, sessionId },
@@ -916,7 +906,7 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
   }
 
   return (
-    <aside className="fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] top-[max(0.5rem,env(safe-area-inset-top))] z-40 flex w-[min(420px,calc(100vw-16px))] flex-col overflow-hidden rounded-xl bg-[var(--chrome-translucent)] text-[var(--ink)] shadow-[var(--shadow-popover)] backdrop-blur-sm md:static md:z-auto md:w-[392px] md:shrink-0 md:rounded-lg md:shadow-none">
+    <aside className="motion-ai-panel fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] top-[max(0.5rem,env(safe-area-inset-top))] z-40 flex w-[min(420px,calc(100vw-16px))] flex-col overflow-hidden rounded-xl bg-[var(--chrome-translucent)] text-[var(--ink)] shadow-[var(--shadow-popover)] backdrop-blur-sm md:static md:z-auto md:w-[392px] md:shrink-0 md:rounded-lg md:shadow-none">
       <header className="relative flex h-11 shrink-0 items-center justify-between px-2.5">
         <div ref={sessionMenuRef} className="flex min-w-0 items-center gap-1.5">
           <button type="button" onClick={toggleSessionMenu} className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-sm font-medium hover:bg-[var(--surface-hover)]" aria-label="Switch AI session" aria-expanded={menuOpen}>
@@ -924,7 +914,7 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
           </button>
           {menuOpen && (
-            <div className="absolute left-2 right-2 top-10 z-10 overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-popover)]">
+            <div className="motion-popover origin-top-left absolute left-2 right-2 top-10 z-10 overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)] shadow-[var(--shadow-popover)]">
               {sessions === undefined && <div className="px-3 py-3 text-sm text-[var(--ink-muted)]">Loading sessions…</div>}
               {sessions?.length === 0 && <div className="px-3 py-3 text-sm text-[var(--ink-muted)]">No sessions yet.</div>}
               <div className="ai-panel-scrollbar max-h-64 overflow-auto p-1">
@@ -971,7 +961,7 @@ export function AiPanel({ companyId, onClose }: { companyId: Id<"companies">; on
                           </button>
                         </div>
                         {sessionActionsOpen === session._id && (
-                          <div className="absolute right-1 top-9 z-20 w-32 rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-1 shadow-[var(--shadow-popover)]">
+                          <div className="motion-popover origin-top-right absolute right-1 top-9 z-20 w-32 rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-1 shadow-[var(--shadow-popover)]">
                             <button type="button" onClick={() => startRenamingSession(session)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
                               <Pencil className="h-3.5 w-3.5" />
                               Rename

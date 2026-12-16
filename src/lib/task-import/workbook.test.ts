@@ -1,4 +1,5 @@
 import readXlsxFile from "read-excel-file/browser";
+import { strToU8, zipSync } from "fflate";
 import { describe, expect, test } from "vitest";
 import {
   buildExportMetadata,
@@ -6,6 +7,8 @@ import {
   duplicateReferences,
   exportTaskWorkbook,
   parseCendroWorkbookSheets,
+  parseWorkbook,
+  preflightWorkbook,
   normalizeFrequency,
   normalizePriority,
   parseStrictDate,
@@ -128,7 +131,6 @@ describe("task workbook pure helpers", () => {
     ]);
     const sheets = await readXlsxFile(await workbook.toBlob());
     const taskSheet = sheets.find((sheet) => sheet.sheet === "One-Time Tasks")!;
-    // Blank means "leave unchanged" on import; an explicit false still writes No.
     expect(taskSheet.data[1][10]).toBeNull();
     expect(taskSheet.data[1][11]).toBeNull();
     expect(taskSheet.data[2][10]).toBe("No");
@@ -160,11 +162,9 @@ describe("task workbook pure helpers", () => {
       { sheet: "JD Tasks", data: [["Code", "Title", "Description", "Notes", "Frequency", "Time", "Quantity", "Assignee Emails", "Is Actve"], ["JD-001", "Daily maintenance", "", "", "daily", "", "", "admin@example.com", "No"], ["JD-002", "Other", "", "", "weekly", "", "", "admin@example.com", ""]] },
     ], "company-1", "jd");
     expect(parsed.rows).toHaveLength(2);
-    // The unrecognized column is not applied, but the dropped value is surfaced.
     expect(parsed.rows[0]).toMatchObject({ reference: "JD-001", isActive: null });
     expect(parsed.rows[0].presentFields).not.toContain("isActive");
     expect(parsed.rows[0].warnings).toContain("Column 9 has a value but its header is not \"Is Active\"; the value was ignored.");
-    // Rows with an empty cell under the unrecognized header lose nothing and stay quiet.
     expect(parsed.rows[1].warnings).toHaveLength(0);
   });
 
@@ -182,7 +182,6 @@ describe("task workbook pure helpers", () => {
     expect(parsed.rows[0]).toMatchObject({ evidenceRequired: true });
     expect(parsed.rows[0].presentFields).toContain("evidenceRequired");
     expect(parsed.rows[1]).toMatchObject({ evidenceRequired: false });
-    // A blank cell leaves the field absent so an update preserves it.
     expect(parsed.rows[2]).toMatchObject({ evidenceRequired: null });
     expect(parsed.rows[2].presentFields).not.toContain("evidenceRequired");
     expect(parsed.rows[3]).toMatchObject({ evidenceRequired: null });
@@ -200,7 +199,6 @@ describe("task workbook pure helpers", () => {
     ], "company-1", "jd");
     expect(parsed.rows[0]).toMatchObject({ reference: "JD-001", isActive: null, evidenceRequired: true });
     expect(parsed.rows[0].presentFields).toContain("evidenceRequired");
-    // The shifted column is the evidence header, not a broken Is Active header.
     expect(parsed.rows[0].warnings).toEqual([]);
   });
 
@@ -228,7 +226,6 @@ describe("task workbook pure helpers", () => {
         ["TSK-002", "Empty value", "", "", "", "medium", "", "", "admin@example.com", ""],
       ] },
     ], "company-1", "one_time");
-    // The absent column is still not imported, but its dropped value is surfaced.
     expect(parsed.rows[0]).toMatchObject({ evidenceRequired: null });
     expect(parsed.rows[0].presentFields).not.toContain("evidenceRequired");
     expect(parsed.rows[0].warnings).toContain("Column 10 has a value but its header is not \"Evidence Required\"; the value was ignored.");
@@ -251,7 +248,6 @@ describe("task workbook pure helpers", () => {
     expect(parsed.rows[0]).toMatchObject({ confirmationRequired: true, confirmerEmail: "manager@example.com" });
     expect(parsed.rows[0].presentFields).toEqual(expect.arrayContaining(["confirmationRequired", "confirmerEmail"]));
     expect(parsed.rows[1]).toMatchObject({ confirmationRequired: false, confirmerEmail: null });
-    // Blank leaves both fields absent so an update preserves the current confirmer.
     expect(parsed.rows[2]).toMatchObject({ confirmationRequired: null, confirmerEmail: null });
     expect(parsed.rows[2].presentFields).not.toContain("confirmationRequired");
     expect(parsed.rows[3].warnings).toContain("Confirmation required needs a confirmer email.");
@@ -270,5 +266,140 @@ describe("task workbook pure helpers", () => {
     expect(parsed.rows[0].reference).toBe("JD-0001");
     expect(parsed.rows[0].status).toBeNull();
     expect(parsed.rows[0].presentFields).not.toContain("status");
+  });
+
+  test("round-trips exportTaskWorkbook through parseWorkbook including preflight", async () => {
+    const workbook = await exportTaskWorkbook("jd", "company-1", "-Acme Co", [
+      { reference: "JD-001", title: "- Check inventory", description: "Daily check", notes: "Verify counts", recurrence: "daily", time: "4:15 TO 4:30", quantity: 2, assigneeEmails: "a@example.com; b@example.com", isActive: true, evidenceRequired: false, confirmationRequired: false },
+    ]);
+    const blob = await workbook.toBlob();
+    const file = new File([blob], "jd-tasks.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const parsed = await parseWorkbook(file, "company-1", "jd");
+    expect(parsed.missingMetadata).toBe(false);
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0]).toMatchObject({
+      reference: "JD-001",
+      title: "- Check inventory",
+      time: "4:15 TO 4:30",
+      assigneeEmails: ["a@example.com", "b@example.com"],
+      warnings: [],
+    });
+  });
+
+  test("parses valid workbooks without a Cendro Metadata sheet and flags missingMetadata for confirmation", () => {
+    const namedSheet = parseCendroWorkbookSheets([
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency", "Assignee Emails"], ["JD-001", "Task", "daily", "a@example.com"]] },
+    ], "company-1", "jd");
+    expect(namedSheet.missingMetadata).toBe(true);
+    expect(namedSheet.rows).toHaveLength(1);
+    expect(namedSheet.rows[0]).toMatchObject({ reference: "JD-001", title: "Task", recurrence: "daily", warnings: [] });
+
+    const singleRenamedSheet = parseCendroWorkbookSheets([
+      { sheet: "Sheet1", data: [["Code", "Title", "Frequency", "Assignee Emails"], ["JD-002", "Single sheet", "weekly", "a@example.com"]] },
+    ], "company-1", "jd");
+    expect(singleRenamedSheet.missingMetadata).toBe(true);
+    expect(singleRenamedSheet.rows[0]).toMatchObject({ reference: "JD-002", recurrence: "weekly" });
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "One-Time Tasks", data: [["Code", "Title", "Priority"], ["TSK-001", "Task", "high"]] },
+    ], "company-1", "jd")).toThrow(/contains "One-Time Tasks", not "JD Tasks"/i);
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Budget", data: [["Item", "Amount"], ["Paper", 10]] },
+    ], "company-1", "jd")).toThrow(/headers do not match/i);
+  });
+
+  test("gives specific diagnostics for invalid metadata fields, wrong task kind, and wrong company when Cendro Metadata is present", () => {
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1]] },
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "Task", "daily"]] },
+    ], "company-1", "jd")).toThrow(/missing Task kind, Source company ID/i);
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "one_time"], ["Source company ID", "company-1"]] },
+      { sheet: "One-Time Tasks", data: [["Code", "Title", "Priority"], ["TSK-001", "Task", "high"]] },
+    ], "company-1", "jd")).toThrow(/for One-Time Tasks, not JD Tasks/i);
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-2"], ["Source company name", "Other Co"]] },
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "Task", "daily"]] },
+    ], "company-1", "jd")).toThrow(/another company \("Other Co"\)/i);
+  });
+
+  test("handles spreadsheet-editor quirks: trimmed/case sheet names, optional metadata omitted, reordered columns, booleans, comma-separated emails, and leading punctuation titles", () => {
+    const parsed = parseCendroWorkbookSheets([
+      { sheet: " cendro metadata ", data: [
+        [null, "Format identifier", "cendro-task-export"],
+        [null, "Schema version", "1"],
+        [null, "Task kind", "JD"],
+        [null, "Source company ID", "company-1"],
+      ] },
+      { sheet: "jd tasks ", data: [
+        ["Title", "Code", "Frequency", "Assignee Emails", "Is Active", "Evidence Required"],
+        ["@Ansar review orders", "jd-483", "Every 2 days", "a@example.com, b@example.com", true, false],
+      ] },
+    ], "company-1", "jd");
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0]).toMatchObject({
+      reference: "JD-483",
+      title: "@Ansar review orders",
+      recurrence: "every_other_day",
+      assigneeEmails: ["a@example.com", "b@example.com"],
+      isActive: true,
+      evidenceRequired: false,
+      warnings: [],
+    });
+    expect(parsed.rows[0].presentFields).not.toContain("notes");
+  });
+
+  test("does not emit bogus Evidence Required warnings when confirmation columns shift left", () => {
+    const parsed = parseCendroWorkbookSheets([
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD Tasks", data: [
+        ["Code", "Title", "Description", "Notes", "Frequency", "Time", "Quantity", "Assignee Emails", "Confirmation required", "Confirmer email"],
+        ["JD-001", "Daily maintenance", "", "", "daily", "", "", "admin@example.com", "Yes", "manager@example.com"],
+      ] },
+    ], "company-1", "jd");
+    expect(parsed.rows[0]).toMatchObject({ confirmationRequired: true, confirmerEmail: "manager@example.com", warnings: [] });
+  });
+
+  test("reports exact cell coordinates for formula cells (skipping self-closing cells) and clear errors for corrupted zips", async () => {
+    const formulaZip = zipSync({
+      "xl/workbook.xml": strToU8(`<workbook><sheets><sheet name="JD Tasks" sheetId="1" r:id="rId1"/></sheets></workbook>`),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<worksheet><sheetData><row r="2"><c r="A2" s="1"/><c r="B2"><v>ok</v></c><c r="C2"><f>1+1</f><v>2</v></c><c r="D2"><f>2+2</f></c><c r="E2"><f>3+3</f></c><c r="F2"><f>4+4</f></c><c r="G2"><f>5+5</f></c><c r="H2"><f>6+6</f></c></row></sheetData></worksheet>`,
+      ),
+    });
+    await expect(preflightWorkbook(new Blob([new Uint8Array(formulaZip)]))).rejects.toThrow(/formula cells \(cells C2, D2, E2, F2, G2\)/i);
+    await expect(preflightWorkbook(new Blob(["not a zip"]))).rejects.toThrow(/not a readable \.xlsx workbook/i);
+  });
+
+  test("prefers exact sheet name over normalized duplicates and rejects ambiguous duplicate sheet names", () => {
+    const exactPreferred = parseCendroWorkbookSheets([
+      { sheet: "Cendro_Metadata", data: [["Format identifier", "other-format"]] },
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD_Tasks", data: [["Code", "Title", "Frequency"], ["JD-999", "Old backup", "daily"]] },
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "Current task", "daily"]] },
+    ], "company-1", "jd");
+    expect(exactPreferred.rows).toHaveLength(1);
+    expect(exactPreferred.rows[0]).toMatchObject({ reference: "JD-001", title: "Current task" });
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD_Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "A", "daily"]] },
+      { sheet: "jd tasks", data: [["Code", "Title", "Frequency"], ["JD-002", "B", "daily"]] },
+    ], "company-1", "jd")).toThrow(/Multiple sheets match "JD Tasks"/i);
+
+    expect(() => parseCendroWorkbookSheets([
+      { sheet: "Cendro_Metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "cendro metadata", data: [["Format identifier", "cendro-task-export"], ["Schema version", 1], ["Task kind", "jd"], ["Source company ID", "company-1"]] },
+      { sheet: "JD Tasks", data: [["Code", "Title", "Frequency"], ["JD-001", "A", "daily"]] },
+    ], "company-1", "jd")).toThrow(/Multiple sheets match "Cendro Metadata"/i);
+  });
+
+  test("accepts unambiguous ISO UTC due dates and single-digit hours", () => {
+    expect(parseStrictDate("2026-02-01T14:30:00.000Z").value).toBe(Date.UTC(2026, 1, 1, 14, 30, 0));
+    const singleDigit = new Date(parseStrictDate("2026-02-01 9:30").value!);
+    expect([singleDigit.getHours(), singleDigit.getMinutes()]).toEqual([9, 30]);
   });
 });

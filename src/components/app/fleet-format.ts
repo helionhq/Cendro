@@ -261,10 +261,6 @@ export type FleetVehicleDetail = {
   }[];
 };
 
-// ---------------------------------------------------------------------------
-// Fleet v2 shapes
-// ---------------------------------------------------------------------------
-
 export type FleetBoardStatus = "on_trip" | "moving" | "parked" | "offline";
 
 export type FleetBoardVehicle = {
@@ -617,13 +613,11 @@ export function formatShortDate(
     : formatDateOnly(ms);
 }
 
-/** "8:05 AM" in the company time zone. */
 export function formatTime(ms: number | null | undefined, timeZone?: string) {
   if (ms == null || !Number.isFinite(ms)) return "—";
   return timeFormat(timeZone).format(new Date(ms));
 }
 
-/** "8:05–9:48 AM" (the meridiem is repeated only when it changes). */
 export function formatTimeRange(
   start: number | null | undefined,
   end: number | null | undefined,
@@ -662,7 +656,6 @@ function zonedDayKey(ms: number, timeZone?: string) {
   return `${year}-${month}-${day}`;
 }
 
-/** Today / Yesterday / "Nov 4" / "Nov 4, 2025" in the company time zone. */
 export function formatDayLabel(ms: number, now: number, timeZone?: string) {
   if (!Number.isFinite(ms)) return "—";
   const key = zonedDayKey(ms, timeZone);
@@ -675,7 +668,6 @@ export function dayGroupKey(ms: number, timeZone?: string) {
   return zonedDayKey(ms, timeZone);
 }
 
-/** "just now", "5 min ago", "3 hr ago", "2 days ago", then a plain date. */
 export function relativeTime(ms: number | null | undefined, now: number) {
   if (ms == null || !Number.isFinite(ms)) return "never";
   const diff = Math.max(0, now - ms);
@@ -689,7 +681,6 @@ export function relativeTime(ms: number | null | undefined, now: number) {
   return formatShortDate(ms, now);
 }
 
-/** "45 min", "1 hr 20 min", "13 hr". */
 export function formatDuration(ms: number | null | undefined) {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return "—";
   const totalMinutes = Math.floor(ms / 60_000);
@@ -729,7 +720,6 @@ export function serviceStatusTone(status: ServiceStatusValue): BadgeTone {
   }
 }
 
-/** "1,200 km left · 12 days left" or "230 km overdue · 2 days overdue". */
 export function formatRemaining(
   kmRemaining: number | null,
   daysRemaining: number | null,
@@ -770,10 +760,6 @@ export function monthOverMonthLabel(change: number | null) {
   if (percent === 0) return "Same as last month";
   return `${percent > 0 ? "+" : ""}${percent}% vs last month`;
 }
-
-// ---------------------------------------------------------------------------
-// Status vocabulary (UX spec §4.2)
-// ---------------------------------------------------------------------------
 
 type VehicleStatusInput = {
   status: FleetBoardStatus | "missing" | "unknown";
@@ -826,8 +812,6 @@ export function tripStatusChip(trip: {
   status: "open" | "returned";
 }): { label: string; tone: BadgeTone } {
   if (trip.status === "open") return { label: "Out now", tone: "blue" };
-  // Auto-closed trips keep the "Auto" badge beside the status in list views;
-  // the trip sheet spells out "Closed automatically".
   return { label: "Returned", tone: "neutral" };
 }
 
@@ -835,7 +819,6 @@ export function alertSeverityLabel(severity: "critical" | "warning") {
   return severity === "critical" ? "Needs review" : "Heads up";
 }
 
-/** Hours out when an overdue alert was raised (occurredAt is departure + 12 h). */
 export function tripOverdueHours(
   alert: Pick<FleetAlertFeedRow, "occurredAt">,
   reference: number,
@@ -845,7 +828,6 @@ export function tripOverdueHours(
   );
 }
 
-/** Plain-language alarm titles from the UX spec, built from the stored facts. */
 export function alertDisplayTitle(
   alert: Pick<
     FleetAlertFeedRow,
@@ -860,8 +842,6 @@ export function alertDisplayTitle(
     case "off_route":
       return `${vehicle} went off route`;
     case "trip_overdue": {
-      // Freeze reviewed rows at the moment they were reviewed; both the title
-      // and the meta line derive from this same reference.
       const reference =
         alert.status === "resolved" && alert.resolvedAt != null ? alert.resolvedAt : now;
       const hoursOut = tripOverdueHours(alert, reference);
@@ -897,10 +877,6 @@ export function alertDisplayBody(alert: FleetAlertFeedRow) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Maps coordinates: client-side parsing for the place dialog
-// ---------------------------------------------------------------------------
-
 export type Coordinates = { lat: number; lng: number };
 
 function validCoordinates(lat: number, lng: number): Coordinates | null {
@@ -909,12 +885,6 @@ function validCoordinates(lat: number, lng: number): Coordinates | null {
   return { lat, lng };
 }
 
-/**
- * Accepts the three share forms the product supports:
- * `@31.58,74.32`, `?q=31.58,74.32` (also query/destination/ll), and bare
- * `31.58, 74.32`. Anything else — including short maps.app.goo.gl links,
- * which carry no coordinates — returns null so the dialog can explain it.
- */
 export function parseCoordinates(input: string): Coordinates | null {
   const text = input.trim();
   if (!text) return null;
@@ -938,16 +908,11 @@ export function googleMapsUrl(lat: number, lng: number) {
   return `https://www.google.com/maps?q=${lat},${lng}`;
 }
 
-/** Short Google Maps links carry no coordinates; explain how to get the full link. */
 export function isShortGoogleMapsLink(input: string) {
   return /^(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)(?:[/?#]|$)/i.test(
     input.trim(),
   );
 }
-
-// ---------------------------------------------------------------------------
-// Date-field helpers
-// ---------------------------------------------------------------------------
 
 const offsetFormats = new Map<string, Intl.DateTimeFormat>();
 function timeZoneOffsetMs(utcMs: number, timeZone: string) {
@@ -981,7 +946,6 @@ function timeZoneOffsetMs(utcMs: number, timeZone: string) {
   return wallClock - utcMs;
 }
 
-/** Noon on the chosen calendar day in the company time zone. */
 function timestampForDayAtNoon(value: string, timeZone?: string) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
@@ -994,7 +958,6 @@ function timestampForDayAtNoon(value: string, timeZone?: string) {
   }
   const wallClockNoon = Date.UTC(year, month, day, 12, 0, 0, 0);
   let guess = wallClockNoon;
-  // Two passes settle normal zones and DST transition days.
   for (let pass = 0; pass < 2; pass += 1) {
     const next = wallClockNoon - timeZoneOffsetMs(guess, timeZone);
     if (next === guess) break;
@@ -1007,13 +970,11 @@ export function dateFieldFromTimestamp(ms: number, timeZone?: string) {
   return zonedDayKey(ms, timeZone);
 }
 
-/** Noon on the chosen company-local day; today keeps its real timestamp. */
 export function timestampForDateField(value: string, now: number, timeZone?: string) {
   if (dateFieldFromTimestamp(now, timeZone) === value) return now;
   return timestampForEditedDateField(value, now, timeZone);
 }
 
-/** Editing preserves the original instant when the day did not change. */
 export function timestampForEditedDateField(
   value: string,
   original: number,

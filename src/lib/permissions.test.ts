@@ -18,7 +18,6 @@ describe("permissions catalog and defaults", () => {
   });
 
   it("defines explicit independent defaults for Manager", () => {
-    // Independent expected set (do not derive from implementation)
     const expectedManagerCaps = new Set<Capability>([
       "analytics:view:managed_scope",
       "analytics:view:self",

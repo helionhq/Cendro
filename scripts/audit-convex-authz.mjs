@@ -4,11 +4,7 @@ import ts from "typescript";
 
 const CONVEX_DIR = path.resolve("convex");
 
-/**
- * Approved authorization helpers for company, resource, and user-global operations.
- */
 const APPROVED_HELPERS = new Set([
-  // Company & resource authorization helpers
   "requireCompanyAccess",
   "requireMembership",
   "requireCapability",
@@ -26,15 +22,11 @@ const APPROVED_HELPERS = new Set([
   "requirePlatformAdmin",
   "verifyAiPersistenceSignature",
 
-  // Authenticated user helpers
   "currentUser",
   "currentOrCreateUser",
   "ctx.auth.getUserIdentity",
 ]);
 
-/**
- * Intentional anonymous or pre-authenticated endpoints with documented reasons.
- */
 const ALLOWLIST = new Map([
   [
     "invitations:preview",
@@ -151,7 +143,6 @@ function getCallsFromNode(node, sf, currentMod, allFunctions, visited = new Set(
         calls.push("ctx.auth.getUserIdentity");
       }
 
-      // Action delegating to internal query/mutation/action
       if (
         (text === "ctx.runQuery" || text === "ctx.runMutation" || text === "ctx.runAction") &&
         n.arguments.length > 0
@@ -170,7 +161,6 @@ function getCallsFromNode(node, sf, currentMod, allFunctions, visited = new Set(
         }
       }
 
-      // Local function call within the file
       if (ts.isIdentifier(expr)) {
         const fnName = expr.text;
         const key = `${currentMod}:${fnName}`;
@@ -256,7 +246,6 @@ function runAudit() {
     });
   }
 
-  // Audit HTTP routes if convex/http.ts exists
   const httpFile = path.join(CONVEX_DIR, "http.ts");
   if (fs.existsSync(httpFile)) {
     console.log("\nAuditing convex/http.ts routes...");

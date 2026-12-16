@@ -67,13 +67,8 @@ export function DashboardBarChart({
   mode: DashboardChartMode;
 }) {
   const count = buckets.length;
-  // Wide screens get a comfortable bar; narrow screens let flex shrink each
-  // column so a 12-bar year fits a 360px phone without horizontal scrolling.
   const maxBarWidth = count <= 5 ? 60 : count <= 8 ? 44 : 34;
   const valueSize = count > 8 ? "text-[13px]" : "text-[14px]";
-  // A value label ("100%" at this font size) needs about 38px to clear its
-  // neighbour. Below these plot widths the labels are hidden; the bars, axis
-  // and tooltips still carry the values.
   const valueVisibility =
     count > 8 ? "hidden @min-[520px]:block" : count > 6 ? "hidden @min-[360px]:block" : count > 5 ? "hidden @min-[268px]:block" : "block";
   const hasCurrent = buckets.some((bucket) => bucket.state === "current");

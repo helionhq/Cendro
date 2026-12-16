@@ -168,16 +168,11 @@ describe("company roles", () => {
 
   test("roles.remove cannot delete the last role that grants manage_roles", async () => {
     const f = await createAuthzFixture();
-    // Move the only Admin member to a custom role without manage_roles is
-    // impossible while Admin still exists, so instead give a second role the
-    // capability, then verify deleting it is still safe only while another
-    // manager remains.
     const coAdminRoleId = await f.asUser("adminA").mutation(api.roles.create, {
       companyId: f.companyA,
       name: "Co-Admin",
       capabilities: ["company:manage_roles"],
     });
-    // Deleting an unassigned role with manage_roles is allowed while Admin still exists.
     await expect(
       f.asUser("adminA").mutation(api.roles.remove, { companyId: f.companyA, roleId: coAdminRoleId })
     ).resolves.toBeNull();
@@ -211,7 +206,6 @@ describe("company roles", () => {
       })
     ).rejects.toThrow("Role not found.");
 
-    // Members of the new role get its capabilities, nothing more.
     const hasJdCreate = await f.asUser("employeeA1").run(async (ctx) => {
       const auth = await requireCompanyAccess(ctx, f.companyA);
       return auth.capabilities.has("tasks:jd:create");
@@ -229,7 +223,6 @@ describe("company roles", () => {
       })
     ).rejects.toThrow("At least one active member must be able to manage roles.");
 
-    // Assigning a second admin first makes the downgrade safe.
     await f.asUser("adminA").mutation(api.roles.assign, {
       companyId: f.companyA,
       membershipIds: [f.managerM],
@@ -297,8 +290,6 @@ describe("company roles", () => {
     });
 
     const admin = t.withIdentity(identity("admin"));
-    // The admin sits beyond the first 500 memberships: guarded mutations must
-    // still find them instead of reporting a missing role manager.
     await expect(
       admin.mutation(api.roles.assign, { companyId, membershipIds: [employeeIds[0]], role: "Employee" })
     ).resolves.toBeNull();
@@ -350,7 +341,6 @@ describe("company roles", () => {
         createdAt: Date.now(),
         expiresAt: Date.now() + 86_400_000,
       });
-      // An invitation whose snapshot is already stale must stay rejected.
       await ctx.db.insert("invitations", {
         companyId: f.companyA,
         email: "inactivea@example.com",
@@ -371,8 +361,6 @@ describe("company roles", () => {
       return role!._id;
     });
 
-    // Renaming the role patches the membership timestamp; the invitation
-    // snapshot must follow or acceptance rejects the still-valid token.
     await f.asUser("adminA").mutation(api.roles.update, {
       companyId: f.companyA,
       roleId: employeeRoleId,
@@ -440,7 +428,6 @@ describe("company roles", () => {
       return { companyId, membershipId };
     });
 
-    // Legacy fallback still grants access before seeding.
     const capsBefore = await f.asUser("legacyAdmin", "legacy@example.com").run(async (ctx) => {
       const auth = await requireCompanyAccess(ctx, legacyCompanyId);
       return auth.capabilities.has("company:manage_roles");
@@ -468,7 +455,6 @@ describe("company roles", () => {
     expect(after.roleNames).toEqual(["Admin", "Employee", "Manager"]);
     expect(after.overrideCount).toBe(0);
 
-    // Idempotent: calling again does not duplicate roles.
     await f.asUser("legacyAdmin", "legacy@example.com").mutation(api.roles.ensureDefaults, {
       companyId: legacyCompanyId,
     });

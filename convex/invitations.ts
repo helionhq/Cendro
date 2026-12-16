@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { internalQuery, query } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
-import { assertRoleManagerRemains, currentOrCreateUser, ensureDefaultRoles, roleDocByName } from "./permissions";
+import { assertRoleManagerRemains, ensureDefaultRoles, roleDocByName } from "./permissions";
+import { upsertCurrentUser } from "./users";
 
 export const preview = query({
   args: { token: v.string() },
@@ -11,8 +12,6 @@ export const preview = query({
     if (!invitation || invitation.status !== "pending") return null;
     const company = await ctx.db.get(invitation.companyId);
     if (!company || company.deletedAt) return null;
-    // The client owns time-based presentation; cached queries do not rerun at expiry.
-    // Acceptance still checks the authoritative server clock.
     return { role: invitation.role, companyName: company.name, expiresAt: invitation.expiresAt };
   },
 });
@@ -21,7 +20,9 @@ export const accept = mutation({
   args: { token: v.string() },
   returns: v.object({ companyId: v.id("companies") }),
   handler: async (ctx, args) => {
-    const { user, identity } = await currentOrCreateUser(ctx);
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new ConvexError("Please sign in.");
+    const user = await upsertCurrentUser(ctx, identity);
     if (identity.emailVerified !== true) {
       throw new ConvexError("Email verification is required to accept an invitation.");
     }

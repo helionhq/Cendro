@@ -137,7 +137,6 @@ describe("tracker parsing", () => {
   });
 
   test("tracker windows are formatted as Pakistan wall time, not UTC", () => {
-    // 1794108262000 = 03:24:22 UTC = 08:24:22 PKT.
     expect(formatTrackerWindow(1_794_108_262_000)).toBe("2026-11-08T08:24:22");
   });
 });

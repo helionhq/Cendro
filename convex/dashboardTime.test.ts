@@ -7,7 +7,6 @@ const at = (month: number, day: number) => Date.UTC(2026, month - 1, day);
 describe("resolveDashboardPeriod", () => {
   test("week returns the eight weeks ending with the selected week", () => {
     const period = resolveDashboardPeriod({ unit: "week", date: "2026-09-12" }, Date.UTC(2026, 8, 12, 10), timeZone);
-    // Sep 12 2026 is a Saturday; the week runs Mon Sep 7 – Sun Sep 13.
     expect(period).toMatchObject({
       unit: "week",
       start: at(9, 7),
@@ -23,7 +22,6 @@ describe("resolveDashboardPeriod", () => {
 
   test("month buckets are Monday weeks clipped to the month", () => {
     const period = resolveDashboardPeriod({ unit: "month", date: "2026-10-15" }, Date.UTC(2026, 9, 15, 10), timeZone);
-    // Oct 1 2026 is a Thursday, so the first week bucket opens on the 1st.
     expect(period).toMatchObject({
       unit: "month",
       start: at(10, 1),
@@ -84,8 +82,6 @@ describe("resolveDashboardPeriod", () => {
   });
 
   test("omitting the date resolves the period containing now in the company time zone", () => {
-    // Oct 1 01:00 in GMT+5, while a browser still on September 30 would have
-    // filled in September. The server picks the company's month instead.
     const now = Date.UTC(2026, 8, 30, 20);
     const period = resolveDashboardPeriod({ unit: "month" }, now, "Etc/GMT-5");
     expect(period).toMatchObject({

@@ -32,7 +32,6 @@ export type SopListFilters = {
   scope?: "all" | "company" | "branch" | "department" | "user";
   branchId?: string | null;
   userMembershipId?: string | null;
-  /** IDs whose content matched on the server, since list rows omit content. */
   contentMatchIds?: ReadonlySet<string> | null;
 };
 
@@ -134,7 +133,6 @@ export function restoreSopListCustomOrder<TRow extends SopListOrderingRow>(
   return restoreListCustomOrder(rows, customOrder, sortSopListRows(rows, { mode: "default" }, options));
 }
 
-/** The list filters authorized rows locally, so search, view, and scope stay consistent across pages. */
 export function filterSopListRows<TRow extends SopListFilterRow>(
   rows: readonly TRow[],
   filters: SopListFilters = {},

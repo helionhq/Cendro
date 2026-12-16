@@ -7,8 +7,6 @@ import { cn } from "@/lib/utils";
 
 const WIDE_VIEWPORT_QUERY = "(min-width: 1024px)";
 
-// The list column is only hidden below the lg breakpoint, so a detail view on a
-// narrow viewport never mounts the list's subscriptions.
 function useWideViewport() {
   return useSyncExternalStore(
     (onChange) => {
@@ -30,7 +28,7 @@ export function DetailDrawerLayout({
   list,
 }: {
   base: string;
-  children: React.ReactNode;
+  children?: React.ReactNode;
   detailId?: string;
   drawerKey: string;
   label: string;
@@ -39,7 +37,12 @@ export function DetailDrawerLayout({
   const isDetail = Boolean(detailId);
   const reduceMotion = useReducedMotion();
   const { closing, close } = useDetailDrawerClose(base, isDetail, detailId ?? null);
-  const hidden = reduceMotion ? { opacity: 0 } : { x: 32, opacity: 0 };
+  const hidden = reduceMotion
+    ? { opacity: 0, pointerEvents: "none" as const }
+    : { transform: "translateX(32px)", opacity: 0, pointerEvents: "none" as const };
+  const visible = reduceMotion
+    ? { opacity: 1, pointerEvents: "auto" as const }
+    : { transform: "translateX(0px)", opacity: 1, pointerEvents: "auto" as const, transitionEnd: { transform: "none" } };
   const wide = useWideViewport();
   const showList = !isDetail || wide;
 
@@ -51,7 +54,7 @@ export function DetailDrawerLayout({
         </div>
       )}
 
-      {isDetail && <button type="button" aria-label={`Close ${label} details`} className="task-drawer-click-target hidden lg:block" onClick={() => close()} />}
+      {isDetail && !closing && <button type="button" aria-label={`Close ${label} details`} className="task-drawer-click-target hidden lg:block" onClick={() => close()} />}
 
       <AnimatePresence>
         {isDetail && (
@@ -59,9 +62,9 @@ export function DetailDrawerLayout({
             key={drawerKey}
             className="task-drawer"
             initial={hidden}
-            animate={closing ? hidden : reduceMotion ? { opacity: 1 } : { x: 0, opacity: 1 }}
+            animate={closing ? hidden : visible}
             exit={hidden}
-            transition={reduceMotion ? { duration: 0.1 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            transition={reduceMotion ? { duration: 0.12 } : { duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
           >
             <div className="task-drawer-inner">
               <div className="mx-auto w-full max-w-[560px] px-6 py-7 md:px-9 md:py-8">{children}</div>

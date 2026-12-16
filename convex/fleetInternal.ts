@@ -56,7 +56,6 @@ export async function loadOpenTrips(ctx: QueryCtx | MutationCtx, companyId: Id<"
   );
 }
 
-/** Resolve the open overdue alert for a trip that is no longer open. */
 export async function resolveTripOverdueAlerts(
   ctx: MutationCtx,
   tripId: Id<"fleetTrips">,
@@ -150,8 +149,6 @@ async function upsertTrackerVehicles(
       continue;
     }
 
-    // The tracker can answer with a cached reading. Never let it roll the
-    // stored state backwards.
     const staleReading =
       existing.recordedAt !== undefined &&
       incomingVehicle.recordedAt !== undefined &&
@@ -204,8 +201,6 @@ async function upsertTrackerVehicles(
 
     const reappeared = existing.missingFromTrackerAt !== undefined;
     if (reappeared) patch.missingFromTrackerAt = undefined;
-    // `lastSeenAt` is the sync that last observed a new reading; bumping it
-    // unconditionally would rewrite every vehicle on every cron tick.
     if (!staleReading && Object.keys(patch).some((key) => key !== "missingFromTrackerAt")) {
       patch.lastSeenAt = now;
     }
@@ -285,11 +280,7 @@ export const saveConnectionAndSync = internalMutation({
     vehicles: v.array(trackerVehicleValidator),
   },
   handler: async (ctx, args) => {
-    // The action authorized before the network call; re-check after it so a
-    // revoked member cannot still replace the company's tracker key.
     const { membership } = await requireCapability(ctx, args.companyId, "fleet:manage");
-    // A valid key that suddenly reports no vehicles is far more likely to be
-    // the wrong tracker account than a fleet disappearing. Save nothing.
     if (args.vehicles.length === 0 && (await hasExistingVehicles(ctx, args.companyId))) {
       throw new ConvexError(EMPTY_TRACKER_RESPONSE_MESSAGE);
     }
@@ -306,7 +297,6 @@ export const saveConnectionAndSync = internalMutation({
         lastSyncAt: args.now,
         lastSyncAttemptAt: args.now,
         lastSyncError: undefined,
-        // Replacing a key invalidates any sync already in flight for the old one.
         generation: (existing.generation ?? 0) + 1,
         updatedAt: args.now,
       });
@@ -337,9 +327,6 @@ export const applyTrackerSync = internalMutation({
     vehicles: v.array(trackerVehicleValidator),
   },
   handler: async (ctx, args) => {
-    // A key may have been replaced or disconnected while the request was in
-    // flight. The row identity matters too: a reconnect inserts a new row whose
-    // generation restarts, so generation alone cannot tell it from the old one.
     const connection = await ctx.db
       .query("fleetTrackerConnections")
       .withIndex("by_company", (q) => q.eq("companyId", args.companyId))
@@ -359,8 +346,6 @@ export const applyTrackerSync = internalMutation({
         stale: true,
       };
     }
-    // An empty response while a fleet already exists must not mark every
-    // vehicle missing or count as a successful sync.
     if (args.vehicles.length === 0 && (await hasExistingVehicles(ctx, args.companyId))) {
       return {
         inserted: 0,
@@ -391,8 +376,6 @@ export const recordSyncFailure = internalMutation({
     now: v.number(),
   },
   handler: async (ctx, args) => {
-    // A stale failure must never describe a connection that replaced the one
-    // the sync started with, even when the new row's generation coincides.
     const connection = await ctx.db
       .query("fleetTrackerConnections")
       .withIndex("by_company", (q) => q.eq("companyId", args.companyId))
@@ -432,8 +415,6 @@ export const reserveSyncAttempt = internalMutation({
         lastSyncAt: connection.lastSyncAt ?? null,
       };
     }
-    // Reserve the attempt atomically before the network call so concurrent
-    // taps and failed attempts cannot bypass the cooldown.
     await ctx.db.patch(connection._id, {
       lastSyncAttemptAt: args.now,
       updatedAt: args.now,
@@ -458,7 +439,6 @@ export const applyStartTrip = internalMutation({
     now: v.number(),
   },
   handler: async (ctx, args) => {
-    // Re-check after any tracker fetch; the action's earlier check can be stale.
     const { membership } = await requireCapability(ctx, args.companyId, "fleet:log");
     const vehicle = await ctx.db.get(args.vehicleId);
     if (!vehicle || vehicle.companyId !== args.companyId) throw new ConvexError("Vehicle not found.");
@@ -482,8 +462,6 @@ export const applyStartTrip = internalMutation({
     if (driverOpenTrip) throw new ConvexError("This driver is already on a trip.");
 
     const place = args.placeId ? await ctx.db.get(args.placeId) : null;
-    // A supplied place that no longer exists must not silently become an
-    // "Other" text trip, or route checks would be dropped without warning.
     if (args.placeId && (!place || place.companyId !== args.companyId)) {
       throw new ConvexError("Place not found.");
     }
@@ -497,8 +475,6 @@ export const applyStartTrip = internalMutation({
     const departedAt = args.departedAt ?? args.now;
     if (!Number.isFinite(departedAt)) throw new ConvexError("Departure time is invalid.");
     const notes = args.notes?.trim();
-    // Only borrow the tracker reading if no newer reading could include driving
-    // after the departure. Otherwise leave it for correction.
     const readingUsable =
       vehicle.recordedAt !== undefined && vehicle.recordedAt <= departedAt;
     const startOdometerMeters =
@@ -506,11 +482,6 @@ export const applyStartTrip = internalMutation({
     const startLat = vehicle.lat !== undefined && readingUsable ? vehicle.lat : undefined;
     const startLng = vehicle.lng !== undefined && readingUsable ? vehicle.lng : undefined;
 
-    // Off-route checks need a straight corridor base→destination. Pick the
-    // nearest base to the start observation; reconcile fills it in later when
-    // the start position was not known at logging time. A trip that begins
-    // inside its destination has no such corridor, and choosing another base
-    // would fabricate an off-route alert as the vehicle leaves.
     let basePlaceId: Id<"fleetPlaces"> | undefined;
     if (
       place &&
@@ -575,7 +546,6 @@ export const applyReturnTrip = internalMutation({
       throw new ConvexError("Return time cannot be before departure.");
     }
     const vehicle = await ctx.db.get(trip.vehicleId);
-    // A backdated return must not borrow a reading that may include later driving.
     const endOdometerMeters =
       vehicle &&
       vehicle.companyId === args.companyId &&
@@ -590,8 +560,6 @@ export const applyReturnTrip = internalMutation({
       ...(endOdometerMeters !== undefined ? { endOdometerMeters } : {}),
       updatedAt: args.now,
     });
-    // The overdue alert is a live condition, not a historical fact: once the
-    // car is back it needs no review.
     const tripAlerts = await ctx.db
       .query("fleetAlerts")
       .withIndex("by_tripId", (q) => q.eq("tripId", trip._id))
@@ -619,9 +587,6 @@ export const applyReturnTrip = internalMutation({
   },
 });
 
-// Abandoned photo uploads (closed tab, failed entry save) are reclaimed once
-// the URL they guard could no longer have completed an upload, including the
-// bound blob when no entry owns it.
 export const sweepExpiredFleetUploadClaims = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
@@ -631,7 +596,6 @@ export const sweepExpiredFleetUploadClaims = internalMutation({
       .order("asc")
       .paginate({ numItems: 200, cursor: args.cursor ?? null });
     for (const claim of page.page) {
-      // Rows scan in creation order — a fresh claim means the rest are fresh.
       if (claim.createdAt >= cutoff) return null;
       const storageId = claim.storageId;
       await ctx.db.delete(claim._id);

@@ -53,7 +53,6 @@ describe("company management & invitation hardening", () => {
       email: "claim@example.com",
       role: "Employee",
     });
-    // Exercise malformed JWT data that the static UserIdentity type cannot describe.
     const invitee = { ...identity("claim", "claim@example.com"), emailVerified: emailVerified as boolean | undefined };
     await expect(f.t.withIdentity(invitee).mutation(api.invitations.accept, { token: invite.token }))
       .rejects.toThrow("Email verification is required to accept an invitation.");
@@ -73,10 +72,27 @@ describe("company management & invitation hardening", () => {
       .mutation(api.invitations.accept, { token: invite.token })).resolves.toEqual({ companyId: f.companyA });
   });
 
+  test("accepting an invitation leaves an unchanged profile untouched", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 0, 1));
+    const f = await createAuthzFixture();
+    const invitee = f.t.withIdentity(identity("returning", "returning@example.com"));
+    const userId = await invitee.mutation(api.users.syncCurrentUser, {});
+    const before = await f.t.run((ctx) => ctx.db.get(userId!));
+    const invite = await f.asUser("adminA").mutation(internal.companyManagement.createInvitationRecord, {
+      companyId: f.companyA,
+      email: "returning@example.com",
+      role: "Employee",
+    });
+
+    vi.setSystemTime(Date.UTC(2026, 0, 2));
+    await expect(invitee.mutation(api.invitations.accept, { token: invite.token })).resolves.toEqual({ companyId: f.companyA });
+    expect(await f.t.run((ctx) => ctx.db.get(userId!))).toEqual(before);
+  });
+
   test("User without company:manage_roles can only invite baseline roles and cannot grant scopes", async () => {
     const f = await createAuthzFixture();
 
-    // Manager role gains company:invite_users but not company:manage_roles
     await f.setRoleCapabilities(f.companyA, "Manager", [...defaultRoleCapabilities.Manager, "company:invite_users"]);
 
     await expect(
@@ -104,7 +120,6 @@ describe("company management & invitation hardening", () => {
       })
     ).rejects.toThrow("You cannot grant managed scopes.");
 
-    // Manager CAN invite Employee (baseline capabilities only)
     const baseline = await f.asUser("managerA").mutation(internal.companyManagement.createInvitationRecord, {
       companyId: f.companyA,
       email: "newemployee@example.com",
@@ -112,7 +127,6 @@ describe("company management & invitation hardening", () => {
     });
     expect(baseline.token).toBeDefined();
 
-    // Admin CAN invite Manager with scopes
     const res = await f.asUser("adminA").mutation(internal.companyManagement.createInvitationRecord, {
       companyId: f.companyA,
       email: "newmanager@example.com",
@@ -151,14 +165,12 @@ describe("company management & invitation hardening", () => {
 
     expect(first.token).not.toBe(second.token);
 
-    // Old token is rejected
     await expect(
       f.t.withIdentity(identity("joinme", "joinme@example.com", true)).mutation(api.invitations.accept, {
         token: first.token,
       })
     ).rejects.toThrow("Invitation not found.");
 
-    // New token succeeds
     await expect(
       f.t.withIdentity(identity("joinme", "joinme@example.com", true)).mutation(api.invitations.accept, {
         token: second.token,
@@ -175,7 +187,6 @@ describe("company management & invitation hardening", () => {
       role: "Employee",
     });
 
-    // Unverified email
     await expect(
       f.t.withIdentity(identity("unverified", "unverified@example.com", false)).mutation(api.invitations.accept, {
         token: invite.token,
@@ -213,7 +224,6 @@ describe("company management & invitation hardening", () => {
   test("Sole role manager cannot be deactivated or downgraded", async () => {
     const f = await createAuthzFixture();
 
-    // Try to deactivate sole admin
     await expect(
       f.asUser("adminA").mutation(api.companyManagement.setUserActive, {
         companyId: f.companyA,
@@ -222,7 +232,6 @@ describe("company management & invitation hardening", () => {
       })
     ).rejects.toThrow("At least one active member must be able to manage roles.");
 
-    // Try to downgrade sole admin to Employee
     await expect(
       f.asUser("adminA").mutation(api.roles.assign, {
         companyId: f.companyA,
@@ -238,14 +247,12 @@ describe("company management & invitation hardening", () => {
     const targetEmail = "crowded@example.com";
     const now = Date.now();
 
-    // Insert an initial pending invitation for targetEmail
     const oldInvite = await f.asUser("adminA").mutation(internal.companyManagement.createInvitationRecord, {
       companyId: f.companyA,
       email: targetEmail,
       role: "Employee",
     });
 
-    // Seed 510 dummy pending invitations for companyA so the old invite is well outside an initial 500-item scan
     await f.t.run(async (ctx) => {
       for (let i = 0; i < 510; i++) {
         await ctx.db.insert("invitations", {
@@ -260,21 +267,18 @@ describe("company management & invitation hardening", () => {
       }
     });
 
-    // Reissue an invitation for targetEmail
     const newInvite = await f.asUser("adminA").mutation(internal.companyManagement.createInvitationRecord, {
       companyId: f.companyA,
       email: targetEmail,
       role: "Employee",
     });
 
-    // Old token must be revoked
     await expect(
       f.t.withIdentity(identity("crowded", targetEmail, true)).mutation(api.invitations.accept, {
         token: oldInvite.token,
       })
     ).rejects.toThrow("Invitation not found.");
 
-    // New token must succeed
     await expect(
       f.t.withIdentity(identity("crowded", targetEmail, true)).mutation(api.invitations.accept, {
         token: newInvite.token,
@@ -285,7 +289,6 @@ describe("company management & invitation hardening", () => {
   test("Deactivating member preserves their role, and non-role-admin cannot reactivate a member whose role manages roles", async () => {
     const f = await createAuthzFixture();
 
-    // Create a privileged custom role and assign it to employee1M
     await f.setRoleCapabilities(f.companyA, "Coordinator", ["company:manage_roles", "tasks:comment"]);
     await f.asUser("adminA").mutation(api.roles.assign, {
       companyId: f.companyA,
@@ -293,21 +296,17 @@ describe("company management & invitation hardening", () => {
       role: "Coordinator",
     });
 
-    // Deactivate employee1M
     await f.asUser("adminA").mutation(api.companyManagement.setUserActive, {
       companyId: f.companyA,
       membershipId: f.employee1M,
       active: false,
     });
 
-    // Verify the role assignment is STILL preserved
     const membership = await f.t.run(async (ctx) => await ctx.db.get(f.employee1M));
     expect(membership?.role).toBe("Coordinator");
 
-    // Give Manager role company:manage_users so managerA can activate/deactivate regular users
     await f.setRoleCapabilities(f.companyA, "Manager", [...defaultRoleCapabilities.Manager, "company:manage_users"]);
 
-    // Manager A does NOT have company:manage_roles, so reactivating employee1M (whose role manages roles) must fail
     await expect(
       f.asUser("managerA").mutation(api.companyManagement.setUserActive, {
         companyId: f.companyA,
@@ -316,7 +315,6 @@ describe("company management & invitation hardening", () => {
       })
     ).rejects.toThrow("You do not have access to activate a role administrator.");
 
-    // Admin A (who has company:manage_roles) CAN reactivate employee1M
     await expect(
       f.asUser("adminA").mutation(api.companyManagement.setUserActive, {
         companyId: f.companyA,
@@ -329,7 +327,6 @@ describe("company management & invitation hardening", () => {
   test("clearUserManagementRows deletes all matching rows across multiple batches", async () => {
     const f = await createAuthzFixture();
 
-    // Insert 505 managerUserScopes rows for managerM
     await f.t.run(async (ctx) => {
       const now = Date.now();
       for (let i = 0; i < 505; i++) {
@@ -351,7 +348,6 @@ describe("company management & invitation hardening", () => {
     });
     expect(countBefore).toBeGreaterThan(500);
 
-    // Remove managerM via removeUsers (which calls clearUserManagementRows)
     await f.asUser("adminA").mutation(api.companyManagement.removeUsers, {
       companyId: f.companyA,
       membershipIds: [f.managerM],
@@ -398,7 +394,6 @@ describe("company management & invitation hardening", () => {
       role: "Employee",
     });
 
-    // Employee lacks company:invite_users and cannot cancel
     await expect(
       f.asUser("employeeA1").mutation(api.companyManagement.cancelInvitation, {
         companyId: f.companyA,
@@ -411,18 +406,15 @@ describe("company management & invitation hardening", () => {
       invitationId: invite.id,
     });
 
-    // The cancelled link can no longer be used to join
     await expect(
       f.t.withIdentity(identity("cancelme", "cancelme@example.com", true)).mutation(api.invitations.accept, {
         token: invite.token,
       })
     ).rejects.toThrow("Invitation not found.");
 
-    // And it disappears from the invited list
     const overview = await f.asUser("adminA").query(api.companyManagement.overview, { companyId: f.companyA });
     expect(overview.invitations.map((row) => row._id)).not.toContain(invite.id);
 
-    // Cancelling a second time is rejected
     await expect(
       f.asUser("adminA").mutation(api.companyManagement.cancelInvitation, {
         companyId: f.companyA,
@@ -435,8 +427,6 @@ describe("company management & invitation hardening", () => {
     const f = await createAuthzFixture();
     const now = Date.now();
 
-    // An older targeted invite (carries targetMembershipId while pending) must
-    // not jump ahead of the newer general one in the invited list.
     const targeted = await f.t.run(async (ctx) =>
       ctx.db.insert("invitations", {
         companyId: f.companyA,
@@ -456,8 +446,6 @@ describe("company management & invitation hardening", () => {
       role: "Employee",
     });
 
-    // Seed newer accepted/revoked rows that would crowd the pending invites out
-    // of a company-wide scan capped at the first ~100 rows.
     await f.t.run(async (ctx) => {
       for (let i = 0; i < 110; i++) {
         await ctx.db.insert("invitations", {

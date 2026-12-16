@@ -31,8 +31,6 @@ export function usePaletteSearch({ open, query, companyId, canSearch }: {
     return () => window.clearTimeout(timeout);
   }, [eligible, normalized, companyId]);
 
-  // Drop subscriptions immediately on close, clear, or further typing.
-  // Keeping the spec memoized also prevents useQueries render loops.
   const querySpec = useMemo((): RequestForQueries => {
     if (!eligible || !companyId || settled?.query !== normalized || settled.companyId !== companyId) return {};
     const args = { companyId, query: normalized };

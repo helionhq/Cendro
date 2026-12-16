@@ -34,13 +34,11 @@ export function TaskCellPopover({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<{ top: number; bottom: number; left: number; width: number } | null>(null);
-  const [top, setTop] = useState<number | null>(null);
+  const [placement, setPlacement] = useState<{ top: number; side: "top" | "bottom" } | null>(null);
 
   const measure = useCallback(() => {
     const bounds = triggerRef.current?.getBoundingClientRect();
     if (!bounds) return;
-    // A popover with preferredWidth renders wider than its trigger; the left
-    // clamp must use that same width so right-edge cells can't overflow.
     const width = Math.min(Math.max(bounds.width + 28, preferredWidth ?? 220), window.innerWidth - 16);
     const left = Math.min(Math.max(8, bounds.left - 14), Math.max(8, window.innerWidth - width - 8));
     setRect({ top: bounds.top, bottom: bounds.bottom, left, width });
@@ -62,11 +60,6 @@ export function TaskCellPopover({
     };
   }, [measure, onOpenChange, open]);
 
-  // The panel is position:fixed, so nothing clips it except the viewport. Keep
-  // every item reachable: if it would extend past the bottom edge, slide it up
-  // (or open above the trigger when there is no header) inside the viewport,
-  // then clamp into the margins. Runs before paint and on later resizes so
-  // async option lists can't push it back off-screen.
   useLayoutEffect(() => {
     if (!open || !rect) return;
     const panel = panelRef.current;
@@ -77,7 +70,8 @@ export function TaskCellPopover({
       const height = panel.offsetHeight;
       const desired = showHeader ? anchor.top : anchor.bottom + 4;
       const flipped = showHeader ? window.innerHeight - VIEWPORT_MARGIN - height : anchor.top - 4 - height;
-      setTop(cellPopoverTop({ desired, flipped, panelHeight: height, viewportHeight: window.innerHeight, margin: VIEWPORT_MARGIN }));
+      const nextTop = cellPopoverTop({ desired, flipped, panelHeight: height, viewportHeight: window.innerHeight, margin: VIEWPORT_MARGIN });
+      setPlacement({ top: nextTop, side: nextTop < desired ? "top" : "bottom" });
     }
     update();
     const observer = new ResizeObserver(update);
@@ -103,7 +97,7 @@ export function TaskCellPopover({
       {open && rect && (
         <>
           <button type="button" aria-label="Close menu" className="task-cell-popover-backdrop" onClick={(event) => { event.stopPropagation(); onOpenChange(false); }} />
-          <div ref={panelRef} className={cn("task-cell-popover", panelClassName)} style={{ top: top ?? (showHeader ? rect.top : rect.bottom + 4), left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+          <div ref={panelRef} className={cn("task-cell-popover", panelClassName)} data-side={placement?.side ?? "bottom"} style={{ top: placement?.top ?? (showHeader ? rect.top : rect.bottom + 4), left: rect.left, width: rect.width }} data-interactive="true" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
             {showHeader && <div className="task-cell-popover-header">{header}</div>}
             <div className="task-cell-popover-body">{children}</div>
           </div>

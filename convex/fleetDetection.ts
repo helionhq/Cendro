@@ -1,14 +1,6 @@
-/**
- * Pure geometry and grouping helpers for fleet detection. Everything here is
- * deterministic and free of Convex types so the risky logic can be tested
- * directly. Distances use a local equirectangular projection, which is
- * accurate enough over a city (and explicitly a heuristic for the off-route
- * corridor — roads are not straight lines).
- */
 
 export const DAY_MS = 86_400_000;
 
-// Places
 export const DEFAULT_PLACE_RADIUS_METERS = 300;
 export const MIN_PLACE_RADIUS_METERS = 50;
 export const MAX_PLACE_RADIUS_METERS = 5_000;
@@ -19,7 +11,6 @@ export const SUGGESTION_MIN_VISITS = 2;
 export const MAX_SUGGESTED_PLACES = 20;
 export const MAX_SUGGESTION_TRIPS = 2_000;
 
-// Trips and monitoring
 export const TRIP_COVERAGE_BUFFER_MS = 15 * 60_000;
 export const UNLOGGED_MIN_TRIP_DISTANCE_METERS = 1_000;
 export const UNLOGGED_GROUP_GAP_MS = 30 * 60_000;
@@ -28,7 +19,6 @@ export const OFF_ROUTE_CORRIDOR_METERS = 3_000;
 export const TRIP_OVERDUE_MS = 12 * 60 * 60_000;
 export const TRACKER_OFFLINE_MS = 2 * 60 * 60_000;
 
-// Tracker ingestion bounds
 export const INGEST_LOOKBACK_MS = 48 * 60 * 60_000;
 export const INGEST_OVERLAP_MS = 2 * 60 * 60_000;
 export const MIN_TRACKER_TRIP_DISTANCE_METERS = 200;
@@ -38,7 +28,6 @@ export const MAX_HISTORY_LOOKBACK_MS = 24 * 60 * 60_000;
 export const MAX_HISTORY_POINTS = 3_000;
 export const MAX_HISTORY_FETCHES_PER_RUN = 25;
 
-// Vehicle timeline
 export const MAX_TIMELINE_TRACKER_TRIPS = 500;
 export const MAX_TIMELINE_LOGGED_TRIPS = 200;
 export const MAX_TIMELINE_ALERTS = 200;
@@ -60,11 +49,6 @@ export function haversineMeters(a: LatLng, b: LatLng) {
   return 2 * radius * Math.asin(Math.min(1, Math.sqrt(aValue)));
 }
 
-/**
- * Distance from a point to the straight segment a→b, projected locally around
- * the segment's midpoint. A straight corridor is a heuristic, not a road
- * match; that ceiling is deliberate this round.
- */
 export function pointToSegmentDistanceMeters(point: LatLng, a: LatLng, b: LatLng) {
   const referenceLat = (a.lat + b.lat + point.lat) / 3;
   const lngScale = Math.cos((referenceLat * Math.PI) / 180);
@@ -87,7 +71,6 @@ export function isInsideRadius(point: LatLng, center: LatLng, radiusMeters: numb
 
 export type PlaceLike = LatLng & { _id: string; radiusMeters: number };
 
-/** Nearest place whose radius covers the point, or null. */
 export function findContainingPlace<T extends PlaceLike>(
   point: LatLng,
   places: readonly T[],
@@ -104,7 +87,6 @@ export function findContainingPlace<T extends PlaceLike>(
   return best;
 }
 
-/** Nearest place by distance, ignoring radius. */
 export function findNearestPlace<T extends PlaceLike>(
   point: LatLng,
   places: readonly T[],
@@ -121,12 +103,6 @@ export function findNearestPlace<T extends PlaceLike>(
   return best;
 }
 
-/**
- * The base a trip started from: the nearest base to the start observation.
- * The destination is excluded when another base exists, so a base-to-base
- * trip still has a meaningful corridor. When the destination is the only base
- * there is no corridor to measure, so route checks are skipped.
- */
 export function selectBasePlace<T extends PlaceLike>(
   start: LatLng | null | undefined,
   bases: readonly T[],
@@ -139,12 +115,6 @@ export function selectBasePlace<T extends PlaceLike>(
   return alternatives.length > 0 ? findNearestPlace(start, alternatives) : null;
 }
 
-/**
- * Greedy distance clustering. Points are consumed in the caller's order (the
- * caller sorts newest first); a point joins the first cluster whose running
- * centroid is within `radiusMeters`, otherwise it starts one. This is stable
- * and cheap for the small daily volumes a company fleet produces.
- */
 export function clusterByDistance<T extends LatLng>(
   points: readonly T[],
   radiusMeters: number,
@@ -172,7 +142,6 @@ export function clusterByDistance<T extends LatLng>(
   return clusters.map((cluster) => cluster.points);
 }
 
-/** Most frequent non-empty value; ties keep the first value seen. */
 export function mostCommonValue(values: readonly (string | undefined)[]): string | null {
   const counts = new Map<string, number>();
   for (const value of values) {
@@ -192,10 +161,6 @@ export function mostCommonValue(values: readonly (string | undefined)[]): string
 
 export type TripWindow = { departedAt: number; returnedAt?: number | null };
 
-/**
- * A tracker trip is covered when it sits inside a logged trip's window
- * expanded by the 15-minute buffer. Open logged trips run through `now`.
- */
 export function isTrackerTripCovered(
   trackerTrip: { startedAt: number; endedAt: number },
   loggedTrips: readonly TripWindow[],
@@ -211,7 +176,6 @@ export function isTrackerTripCovered(
   });
 }
 
-/** Sort by start and split whenever the gap between consecutive trips is at least `gapMs`. */
 export function groupConsecutiveTrips<T extends { startedAt: number; endedAt: number }>(
   trips: readonly T[],
   gapMs = UNLOGGED_GROUP_GAP_MS,
@@ -251,11 +215,6 @@ export function maxCorridorDeviation(
   return farthest ? { maxDeviationMeters, point: farthest } : null;
 }
 
-/**
- * Sum the tracker mileage of every segment overlapping a logged trip window.
- * Segments are stored whole, so a segment crossing the boundary contributes
- * all its distance; acceptable for a display heuristic on short city trips.
- */
 export function sumOverlappingDistance(
   trackerTrips: readonly { startedAt: number; endedAt: number; distanceMeters: number }[],
   start: number,
@@ -268,14 +227,12 @@ export function sumOverlappingDistance(
   return total;
 }
 
-/** Parked means ignition explicitly off, or an unknown ignition with zero speed. */
 export function isParkedObservation(observation: { speed?: number; ignitionOn?: boolean }) {
   if (observation.ignitionOn === false) return true;
   if (observation.ignitionOn === true) return false;
   return (observation.speed ?? 0) === 0;
 }
 
-/** Case-insensitive uniqueness key for place names. */
 export function normalizePlaceName(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }

@@ -157,7 +157,6 @@ async function insertTrackerTrip(
   );
 }
 
-
 async function createPlace(
   f: Fixture,
   args: {
@@ -481,8 +480,6 @@ describe("trip detection", () => {
 
     await reconcile(f, vehicleId, pinnedNow + 2 * HOUR);
 
-    // Refresh the live sync so the derived "sync failing" alert does not
-    // distract from this test's KPIs.
     vi.setSystemTime(pinnedNow + 2 * HOUR);
     await f.asUser("adminA").action(api.fleet.syncNow, { companyId: f.companyA });
 
@@ -533,7 +530,6 @@ describe("trip detection", () => {
     expect((today.trackerTrips[0] as { matchedTripId: string }).matchedTripId).toBe(
       started.tripId,
     );
-    // The trip sheet opens from this payload, so it must carry the real facts.
     const matchedTrip = (
       today.trackerTrips[0] as {
         matchedTrip: {
@@ -746,7 +742,6 @@ describe("alert actions", () => {
     ).rejects.toThrow("This alert is already resolved.");
   });
 });
-
 
 async function patchVehicleReading(
   f: Fixture,
@@ -1006,7 +1001,6 @@ describe("review regressions", () => {
     const afterStart = await f.t.run((ctx) => ctx.db.get(started.tripId));
     expect(afterStart?.basePlaceId).toBeUndefined();
 
-    // Leave the base far from the Old Yard→Warehouse line.
     await patchVehicleReading(f, vehicleId, {
       lat: base.lat,
       lng: base.lng + 0.2,
@@ -1075,7 +1069,6 @@ describe("review regressions", () => {
     expect(trip?.startLat).toBeUndefined();
     expect(trip?.startLng).toBeUndefined();
 
-    // Changing the destination place also invalidates the old corridor facts.
     await f.t.run((ctx) =>
       ctx.db.patch(tripId, {
         arrivedAt: pinnedNow - HOUR,
@@ -1359,7 +1352,6 @@ describe("review regressions", () => {
       serviceIntervalKm: 5_000,
       serviceIntervalDays: 30,
     });
-    // Serviced 25 days ago at 50,000 km: due at 55,000 km in 5 days.
     await f.asUser("adminA").mutation(api.fleet.createServiceEntry, {
       companyId: f.companyA,
       vehicleId,
@@ -1394,8 +1386,6 @@ describe("review regressions", () => {
     await reconcile(f, vehicleId);
     expect(await alertsForVehicle(f, vehicleId, "unlogged_movement")).toHaveLength(1);
 
-    // The incoming segment ends five minutes before the outing, so it belongs
-    // to the same group and makes the outing start earlier.
     await insertTrackerTrip(f, vehicleId, {
       startedAt: pinnedNow - 140 * MINUTE,
       endedAt: pinnedNow - 125 * MINUTE,

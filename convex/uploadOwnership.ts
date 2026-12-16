@@ -3,11 +3,6 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 
 type Ctx = QueryCtx | MutationCtx;
 
-/**
- * Every place a stored blob can be owned, across features. Upload claims are
- * cleanup tokens, so binding and cleanup must consult this shared boundary
- * instead of only one feature's tables.
- */
 export async function isStorageBlobContentReferenced(
   ctx: Ctx,
   storageId: Id<"_storage">,
@@ -33,7 +28,6 @@ export async function isStorageBlobContentReferenced(
   return Boolean(taskAttachment || taskEvidence || fleetFuel || fleetService);
 }
 
-/** True when another upload claim already names this blob. */
 export async function isStorageBlobClaimed(
   ctx: Ctx,
   storageId: Id<"_storage">,
@@ -65,7 +59,6 @@ export async function isStorageBlobOwned(ctx: Ctx, storageId: Id<"_storage">) {
   );
 }
 
-/** A claim may only own a blob uploaded after the claim was issued. */
 export function storagePredatesClaim(
   metadata: { _creationTime: number },
   claimCreatedAt: number,

@@ -1,9 +1,5 @@
 import type { OptimisticLocalStore } from "convex/browser";
 
-/**
- * Drop ids from every loaded page of a paginated list query so rows disappear
- * immediately; the mutation still reconciles authoritatively on the server.
- */
 export function removeFromListPages(localStore: OptimisticLocalStore, queryFn: any, ids: Set<string>) {
   for (const entry of localStore.getAllQueries(queryFn)) {
     const value = entry.value as { page?: { _id: string }[] } | undefined;
@@ -13,11 +9,6 @@ export function removeFromListPages(localStore: OptimisticLocalStore, queryFn: a
   }
 }
 
-/**
- * Prepend a synthetic row to the first page of each loaded paginated list, so a
- * create shows a pending row immediately. The optimistic patch reverts when the
- * real row arrives via the subscription.
- */
 export function prependToListFirstPage(localStore: OptimisticLocalStore, queryFn: any, row: any) {
   for (const entry of localStore.getAllQueries(queryFn)) {
     const value = entry.value as { page?: { _id: string }[] } | undefined;
@@ -28,7 +19,6 @@ export function prependToListFirstPage(localStore: OptimisticLocalStore, queryFn
   }
 }
 
-/** Apply `update` to a row inside every loaded page of a paginated list query. */
 export function updateInListPages(localStore: OptimisticLocalStore, queryFn: any, id: string, update: (row: any) => any) {
   for (const entry of localStore.getAllQueries(queryFn)) {
     const value = entry.value as { page?: { _id: string }[] } | undefined;
@@ -41,7 +31,6 @@ export function updateInListPages(localStore: OptimisticLocalStore, queryFn: any
   }
 }
 
-/** Apply `update` to `value.task` inside loaded detail queries shaped like `{ task }`. */
 export function updateInDetailQueries(localStore: OptimisticLocalStore, queryFn: any, id: string, update: (task: any) => any) {
   for (const entry of localStore.getAllQueries(queryFn)) {
     const value = entry.value as { task?: { _id: string } } | undefined;

@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { useShellStall } from "./shell-stall";
+import { SHELL_AUTO_RELOAD_MS, SHELL_STALL_MS, useShellStall } from "./shell-stall";
 import { createMockElement } from "./test-dom";
 import { ConvexClerkAuthProvider } from "./convex-clerk-auth";
-import { recordTransportEvent } from "@/lib/convex-transport-diagnostics";
 
 const clerkState = vi.hoisted(() => ({ signedIn: true, sessionId: "session-a", orgId: null as string | null, token: null as string | null, calls: [] as unknown[] }));
 const syncState = vi.hoisted(() => ({ calls: 0, failUntil: 0, missingEmail: false }));
@@ -49,254 +48,101 @@ vi.mock("convex/react", async () => {
     useConvexAuth: () => React.useContext(AuthContext), useMutation: () => sync,
   };
 });
-import {
-  SHELL_AUTO_RETRY_MS,
-  SHELL_STALL_WARN_MS,
-  readShellRetries,
-  type ShellConnection,
-} from "@/lib/shell-access";
-
 function fakeStorage() {
   const map = new Map<string, string>();
   return {
-    getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+    getItem: (k: string) => map.get(k) ?? null,
     setItem: (k: string, v: string) => void map.set(k, v),
     removeItem: (k: string) => void map.delete(k),
   };
 }
 
-const disconnected: ShellConnection = { isWebSocketConnected: false, hasEverConnected: false, connectionRetries: 0 };
-
 describe("useShellStall", () => {
-  let sessionStorage: ReturnType<typeof fakeStorage>;
   let reloadSpy: ReturnType<typeof vi.fn>;
-  let warnSpy: MockInstance;
-  let errorSpy: MockInstance;
-  let result: ReturnType<typeof useShellStall> | null;
-  let container: any;
+  let result: ReturnType<typeof useShellStall>;
   let root: Root;
-  let status: string;
-  let stage: "data" | "convex-auth";
+  let waiting: boolean;
+  let onConvexAuth: boolean;
 
   function Host() {
-    result = useShellStall(status, stage, disconnected);
+    result = useShellStall(waiting, onConvexAuth);
     return null;
   }
-
-  async function render() {
-    await act(async () => {
-      root.render(React.createElement(Host));
-    });
-  }
-
-  async function advance(ms: number) {
-    await act(async () => {
-      vi.advanceTimersByTime(ms);
-    });
-  }
-
-  async function remount() {
-    await act(async () => {
-      root.unmount();
-    });
-    container = createMockElement("div");
-    root = createRoot(container);
+  const render = () => act(async () => { root.render(React.createElement(Host)); });
+  const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+  async function reloadPage() {
+    await act(async () => { root.unmount(); });
+    root = createRoot(createMockElement());
     await render();
   }
 
   beforeEach(() => {
-    sessionStorage = fakeStorage();
     reloadSpy = vi.fn();
-    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    Object.defineProperty(globalThis, "sessionStorage", { value: sessionStorage, configurable: true });
+    Object.defineProperty(globalThis, "sessionStorage", { value: fakeStorage(), configurable: true });
     Object.defineProperty(globalThis, "location", { value: { reload: reloadSpy }, configurable: true });
     vi.useFakeTimers();
-    result = null;
-    status = "loading";
-    stage = "data";
-    container = createMockElement("div");
-    root = createRoot(container);
+    waiting = true;
+    onConvexAuth = false;
+    root = createRoot(createMockElement());
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => { root.unmount(); });
     vi.useRealTimers();
-    warnSpy.mockRestore();
-    errorSpy.mockRestore();
   });
 
-  test("stays quiet under the warn threshold, escalates past it with one console.warn", async () => {
+  test("shows the stall card only after the threshold", async () => {
     await render();
-    expect(result!.stalled).toBe(false);
-
-    await advance(SHELL_STALL_WARN_MS - 2_000);
-    expect(result!.stalled).toBe(false);
-    expect(warnSpy).not.toHaveBeenCalled();
-
-    await advance(2_000);
-    expect(result!.stalled).toBe(true);
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0][0]).toContain("[cendro] app shell still waiting");
-    expect(warnSpy.mock.calls[0][1]).toMatchObject({ status: "loading", stage: "data", webSocketConnected: false });
-
-    await advance(5_000);
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(reloadSpy).not.toHaveBeenCalled();
+    await advance(SHELL_STALL_MS - 1);
+    expect(result.stalled).toBe(false);
+    await advance(1);
+    expect(result.stalled).toBe(true);
   });
 
-  test("auto-retries once per stall episode and stops after the session cap", async () => {
+  test("reloads automatically at most twice per tab, then leaves the card up", async () => {
     await render();
-    await advance(SHELL_AUTO_RETRY_MS);
+    await advance(SHELL_AUTO_RELOAD_MS);
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    expect(readShellRetries(sessionStorage)).toBe(1);
-
-    // Same episode: no further automatic reloads even after more waiting.
-    await advance(SHELL_AUTO_RETRY_MS * 2);
-    expect(reloadSpy).toHaveBeenCalledTimes(1);
-
-    // Simulates the page after reload #1: storage survives, timer restarts,
-    // and the card shows the persisted retry count.
-    await remount();
-    expect(result!.reloads).toBe(1);
-    await advance(SHELL_AUTO_RETRY_MS);
+    await reloadPage();
+    await advance(SHELL_AUTO_RELOAD_MS);
     expect(reloadSpy).toHaveBeenCalledTimes(2);
-    expect(readShellRetries(sessionStorage)).toBe(2);
-
-    // Simulates the page after reload #2: cap reached, card stays — no spin.
-    await remount();
-    expect(result!.reloads).toBe(2);
-    await advance(SHELL_AUTO_RETRY_MS * 3);
+    await reloadPage();
+    await advance(SHELL_AUTO_RELOAD_MS * 3);
     expect(reloadSpy).toHaveBeenCalledTimes(2);
-    expect(readShellRetries(sessionStorage)).toBe(2);
-    expect(result!.stalled).toBe(true);
+    expect(result.stalled).toBe(true);
   });
 
-  test("pending Convex auth keeps the reconnecting client alive past the reload deadline", async () => {
-    stage = "convex-auth";
+  test("pending Convex auth is never reloaded over the reconnecting client", async () => {
+    onConvexAuth = true;
     await render();
-    await advance(SHELL_AUTO_RETRY_MS * 3);
-    expect(result!.stalled).toBe(true);
+    await advance(SHELL_AUTO_RELOAD_MS * 3);
+    expect(result.stalled).toBe(true);
     expect(reloadSpy).not.toHaveBeenCalled();
-    expect(readShellRetries(sessionStorage)).toBe(0);
-    // Advancing into a different stalled stage still enables its reload policy;
-    // the continuous clock has not restarted.
-    stage = "data";
-    await render();
-    await advance(1_000);
-    expect(reloadSpy).toHaveBeenCalledOnce();
   });
 
-  test("disabled storage stops automatic reloads but keeps manual retry", async () => {
-    Object.defineProperty(globalThis, "sessionStorage", {
-      value: {
-        getItem: () => {
-          throw new Error("denied");
-        },
-        setItem: () => {
-          throw new Error("denied");
-        },
-        removeItem: () => {
-          throw new Error("denied");
-        },
-      },
-      configurable: true,
-    });
+  test("blocked storage turns automatic reloads off but keeps manual retry", async () => {
+    const denied = () => { throw new Error("denied"); };
+    Object.defineProperty(globalThis, "sessionStorage", { value: { getItem: denied, setItem: denied, removeItem: denied }, configurable: true });
     await render();
-
-    // Storage can't persist the counter, so auto-retry would loop forever — it stays off.
-    await advance(SHELL_AUTO_RETRY_MS * 3);
+    await advance(SHELL_AUTO_RELOAD_MS * 3);
     expect(reloadSpy).not.toHaveBeenCalled();
-    expect(result!.stalled).toBe(true);
-
-    // The manual escape hatch still works.
-    act(() => {
-      result!.retry();
-    });
+    act(() => result.retry());
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
-  test("manual retry reloads immediately and counts toward the cap", async () => {
+  test("finishing loading clears the stall and the reload budget", async () => {
     await render();
-    await advance(3_000);
-
-    act(() => {
-      result!.retry();
-    });
-    expect(reloadSpy).toHaveBeenCalledTimes(1);
-    expect(readShellRetries(sessionStorage)).toBe(1);
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0][0]).toContain("[cendro] app shell retry requested");
-  });
-
-  test("a waiting-status transition keeps the stall clock running", async () => {
+    await advance(SHELL_AUTO_RELOAD_MS);
+    await reloadPage();
+    await advance(SHELL_AUTO_RELOAD_MS);
+    expect(reloadSpy).toHaveBeenCalledTimes(2);
+    waiting = false;
     await render();
-    await advance(SHELL_STALL_WARN_MS);
-    expect(result!.stalled).toBe(true);
-
-    // loading -> convexUnauthenticated: still waiting, so the elapsed time
-    // carries over and the error card shows immediately instead of after
-    // another full warn threshold.
-    status = "convexUnauthenticated";
+    expect(result.stalled).toBe(false);
+    waiting = true;
     await render();
-    expect(result!.stalled).toBe(true);
-    expect(result!.elapsedMs).toBeGreaterThanOrEqual(SHELL_STALL_WARN_MS);
-
-    // Auto-retry still measures from the original start of the wait.
-    await advance(SHELL_AUTO_RETRY_MS - SHELL_STALL_WARN_MS);
-    expect(reloadSpy).toHaveBeenCalledTimes(1);
-  });
-
-  test("pre-reload transport survives failed delivery and is included in recovery", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network unavailable"));
-    try {
-      recordTransportEvent({ kind: "close", socket: 1, code: 1006, clean: false });
-      await render();
-      await advance(SHELL_AUTO_RETRY_MS);
-      const saved = JSON.parse(sessionStorage.getItem("cendro.bootTransport")!);
-      expect(saved.transport.events).toContainEqual(expect.objectContaining({ kind: "close", code: 1006 }));
-      await remount();
-      expect(result!.diagnostic?.previousTransport).toEqual(saved);
-      await advance(5_000);
-      status = "ready";
-      await render();
-      const recovery = fetchSpy.mock.calls.map(([, options]) => JSON.parse(options?.body as string)).find((body) => body.event === "recovered");
-      expect(recovery.previousTransport).toEqual(saved);
-      expect(readShellRetries(sessionStorage)).toBe(0);
-      expect(sessionStorage.getItem("cendro.bootTransport")).toBeNull();
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
-  test("untrusted saved transport cannot leak arbitrary fields into a copied diagnostic", async () => {
-    await render();
-    sessionStorage.setItem("cendro.bootTransport", JSON.stringify({ episode: result!.diagnostic!.episode, token: "secret-jwt" }));
-    await advance(1_000);
-    expect(result!.diagnostic?.previousTransport).toBeNull();
-    expect(JSON.stringify(result!.diagnostic)).not.toContain("secret-jwt");
-  });
-
-  test("recovering resets the timer and clears the retry counter", async () => {
-    await render();
-    await advance(SHELL_AUTO_RETRY_MS);
-    expect(readShellRetries(sessionStorage)).toBe(1);
-
-    // Status leaves the waiting set: counter clears and elapsed resets.
-    status = "ready";
-    await render();
-    expect(result!.stalled).toBe(false);
-    expect(result!.elapsedMs).toBe(0);
-    expect(readShellRetries(sessionStorage)).toBe(0);
-
-    // A later, separate stall starts a fresh episode.
-    status = "convexUnauthenticated";
-    await render();
-    await advance(SHELL_STALL_WARN_MS + 1_000);
-    expect(result!.stalled).toBe(true);
-    expect(result!.elapsedMs).toBeLessThanOrEqual(SHELL_STALL_WARN_MS + 2_000);
+    await advance(SHELL_AUTO_RELOAD_MS);
+    expect(reloadSpy).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -313,19 +159,17 @@ test("mocked adapter policy retries terminal failure and invalidates on session 
     });
     expect(clerkState.calls).toEqual([{ template: "convex", skipCache: false }]);
 
-    // No page reload or new Clerk event: the terminal Convex auth failure must
-    // schedule a new handshake so this tab recovers when the service returns.
     clerkState.token = "valid-token";
     await act(async () => { vi.advanceTimersByTime(5_000); });
     expect(clerkState.calls).toHaveLength(2);
     await act(async () => { vi.advanceTimersByTime(60_000); });
-    expect(clerkState.calls).toHaveLength(2); // No needless resets after success.
+    expect(clerkState.calls).toHaveLength(2);
 
     clerkState.sessionId = "session-b";
     await act(async () => {
       root.render(React.createElement(ConvexClerkAuthProvider, { client: {} as any }));
     });
-    expect(clerkState.calls).toHaveLength(3); // Same signed-in boolean, different principal.
+    expect(clerkState.calls).toHaveLength(3);
   } finally {
     await act(async () => { root.unmount(); });
     vi.useRealTimers();
@@ -348,8 +192,6 @@ test("mocked adapter policy resets backoff after recovery", async () => {
     clerkState.token = "valid-token";
     await act(async () => { vi.advanceTimersByTime(10_000); });
 
-    // An org change reauthenticates with the same session, and this separate
-    // failure must use the initial delay, not the earlier episode's backoff.
     clerkState.token = null;
     clerkState.orgId = "org-2";
     await act(async () => {

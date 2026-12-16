@@ -42,7 +42,7 @@ describe("task list preferences", () => {
     expect(await f.asUser("adminB").query(api.tasks.getCustomView, { companyId: f.companyB, taskType: "jd" })).toEqual({ orderedIds: [], revision: 0 });
     expect(await admin.query(api.tasks.getListPreference, { companyId: f.companyA, taskType: "jd" })).toMatchObject({ sort: { mode: "default" }, customOrder: null });
   });
-  test("converts legacy keys even from field sorting and prevents an old client from overwriting the vector", async () => {
+  test("converts legacy keys even from field sorting and rejects a stale save", async () => {
     const f = await createAuthzFixture();
     const admin = f.asUser("adminA");
     const ids: Id<"jdTasks">[] = [];
@@ -51,11 +51,9 @@ describe("task list preferences", () => {
         companyId: f.companyA, title, recurrence: "daily", assigneeMembershipIds: [f.adminM],
       }));
     }
-    await admin.mutation(api.tasks.moveListOrderTask, {
-      companyId: f.companyA, taskType: "jd", taskId: ids[2], orderKey: "-1024/1", expectedRevision: 0,
-    });
-    await admin.mutation(api.tasks.setListSort, {
-      companyId: f.companyA, taskType: "jd", sort: { mode: "field", field: "title", direction: "desc" }, expectedRevision: 1,
+    await f.t.run(async (ctx) => {
+      await ctx.db.insert("taskListPreferences", { companyId: f.companyA, membershipId: f.adminM, taskType: "jd", sort: { mode: "field", field: "title", direction: "desc" }, revision: 2, updatedAt: 0 });
+      await ctx.db.insert("taskListOrderEntries", { companyId: f.companyA, membershipId: f.adminM, taskType: "jd", taskId: ids[2], orderKey: "-1024/1", updatedAt: 0 });
     });
     const legacyRows = await admin.query(api.tasks.listJdRows, {
       companyId: f.companyA, paginationOpts: { cursor: null, numItems: 10 },
@@ -65,9 +63,6 @@ describe("task list preferences", () => {
     await admin.mutation(api.tasks.saveListOrder, {
       companyId: f.companyA, taskType: "jd", orderedIds: desired, expectedRevision: 2,
     });
-    await expect(admin.mutation(api.tasks.moveListOrderTask, {
-      companyId: f.companyA, taskType: "jd", taskId: ids[0], orderKey: "9999/1", expectedRevision: 3,
-    })).rejects.toThrow("Reload");
     await expect(admin.mutation(api.tasks.saveListOrder, {
       companyId: f.companyA, taskType: "jd", orderedIds: ids, expectedRevision: 2,
     })).rejects.toThrow("was updated");
@@ -173,77 +168,6 @@ describe("task list preferences", () => {
       companyId: f.companyB,
       taskType: "one_time",
     })).resolves.toMatchObject({ revision: 0, sort: { mode: "default" }, customOrder: null });
-  });
-
-  test("updates every compacted custom-order key in one move", async () => {
-    const f = await createAuthzFixture();
-    const admin = f.asUser("adminA");
-    const first = await admin.mutation(api.tasks.createJd, {
-      companyId: f.companyA,
-      title: "First task",
-      recurrence: "daily",
-      assigneeMembershipIds: [f.adminM],
-    });
-    const second = await admin.mutation(api.tasks.createJd, {
-      companyId: f.companyA,
-      title: "Second task",
-      recurrence: "weekly",
-      assigneeMembershipIds: [f.adminM],
-    });
-
-    await expect(admin.mutation(api.tasks.moveListOrderTask, {
-      companyId: f.companyA,
-      taskType: "jd",
-      taskId: second,
-      orderKey: "1024/1",
-      rebalancedOrderKeys: [{ taskId: first, orderKey: "0/1" }],
-      expectedRevision: 0,
-    })).rejects.toThrow("Task list order position is invalid.");
-
-    await expect(admin.mutation(api.tasks.moveListOrderTask, {
-      companyId: f.companyA,
-      taskType: "jd",
-      taskId: second,
-      orderKey: "1024/1",
-      rebalancedOrderKeys: [
-        { taskId: first, orderKey: "0/1" },
-        { taskId: second, orderKey: "512/1" },
-      ],
-      expectedRevision: 0,
-    })).rejects.toThrow("Task list order position is invalid.");
-
-    await expect(admin.mutation(api.tasks.moveListOrderTask, {
-      companyId: f.companyA,
-      taskType: "jd",
-      taskId: second,
-      orderKey: "1024/1",
-      rebalancedOrderKeys: [
-        { taskId: first, orderKey: "0/1" },
-        { taskId: second, orderKey: "1/0" },
-      ],
-      expectedRevision: 0,
-    })).rejects.toThrow("Task list order position is invalid.");
-
-    await expect(admin.mutation(api.tasks.moveListOrderTask, {
-      companyId: f.companyA,
-      taskType: "jd",
-      taskId: second,
-      orderKey: "1024/1",
-      rebalancedOrderKeys: [
-        { taskId: first, orderKey: "0/1" },
-        { taskId: second, orderKey: "1024/1" },
-      ],
-      expectedRevision: 0,
-    })).resolves.toMatchObject({ sort: { mode: "custom" }, revision: 1 });
-
-    const rows = await admin.query(api.tasks.listJdRows, {
-      companyId: f.companyA,
-      paginationOpts: { cursor: null, numItems: 10 },
-    });
-    expect(rows.page).toEqual(expect.arrayContaining([
-      expect.objectContaining({ _id: first, customOrderKey: "0/1" }),
-      expect.objectContaining({ _id: second, customOrderKey: "1024/1" }),
-    ]));
   });
 
   test("validates the saved vector and rejects stale writes without changing state", async () => {

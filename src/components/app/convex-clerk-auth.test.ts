@@ -5,7 +5,6 @@ import { ConvexReactClient, useConvexAuth } from "convex/react";
 import { version as convexVersion } from "convex";
 import { ConvexClerkAuthProvider } from "./convex-clerk-auth";
 import { createMockElement } from "./test-dom";
-import { diagnosticWebSocket, transportDiagnostic } from "@/lib/convex-transport-diagnostics";
 import { recoveringWebSocket } from "@/lib/convex-connection-recovery";
 
 const clerk = vi.hoisted(() => ({ token: vi.fn<() => Promise<string | null>>(), sessionId: "session-1" }));
@@ -14,8 +13,6 @@ vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({
   orgId: null, orgRole: null, sessionClaims: { aud: "convex" }, getToken: clerk.token,
 }) }));
 
-// Controlled transport with the installed Convex auth state machine, not a
-// token-truthiness replacement for ConvexProviderWithAuth.
 class ControlledSocket extends EventTarget {
   static sockets: ControlledSocket[] = [];
   onopen: (() => void) | null = null;
@@ -45,20 +42,16 @@ describe("real Convex auth boundary", () => {
   let root: Root;
   let client: ConvexReactClient;
   let state: ReturnType<typeof useConvexAuth>;
-  let initialAttempts: number;
-  let initialOpens: number;
   function Probe() { state = useConvexAuth(); return null; }
   async function flush() { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); }
 
   beforeEach(async () => {
     vi.useFakeTimers();
     ControlledSocket.sockets = [];
-    initialAttempts = transportDiagnostic()?.attempts ?? 0;
-    initialOpens = transportDiagnostic()?.opens ?? 0;
     clerk.sessionId = "session-1";
     clerk.token.mockReset().mockResolvedValue("test-token");
     client = new ConvexReactClient("https://happy-otter-123.convex.cloud", {
-      webSocketConstructor: diagnosticWebSocket(recoveringWebSocket(ControlledSocket as unknown as typeof WebSocket, "https://www.cendro.app")), logger: false,
+      webSocketConstructor: recoveringWebSocket(ControlledSocket as unknown as typeof WebSocket, "https://www.cendro.app"), logger: false,
     });
     root = createRoot(createMockElement());
     await act(async () => { root.render(React.createElement(ConvexClerkAuthProvider, { client }, React.createElement(Probe))); });
@@ -68,7 +61,6 @@ describe("real Convex auth boundary", () => {
     vi.useRealTimers();
     await act(async () => { root.unmount(); });
     const closing = client.close();
-    // An opening socket closes only after its open event.
     for (const socket of ControlledSocket.sockets) if (socket.readyState === 0) socket.open();
     await closing;
     clerk.token.mockReset();
@@ -92,8 +84,6 @@ describe("real Convex auth boundary", () => {
   });
 
   test("failed upgrades reproduce the employee's pending auth and recover through SDK reconnect", async () => {
-    // The SDK's capped backoff is 16s at this jitter value. No token outage,
-    // auth rejection, or application retry is needed to reproduce the report.
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     for (let attempt = 0; attempt < 44; attempt++) {
       await act(async () => {
@@ -108,15 +98,8 @@ describe("real Convex auth boundary", () => {
     expect(clerk.token).toHaveBeenCalledTimes(1);
     expect(state).toMatchObject({ isLoading: true, isAuthenticated: false });
     expect(ControlledSocket.sockets.every((socket) => socket.sent.length === 0)).toBe(true);
-    const trace = transportDiagnostic()!;
-    expect(trace.attempts - initialAttempts).toBe(45);
-    expect(trace.opens - initialOpens).toBe(0);
-    expect(trace.events).toContainEqual(expect.objectContaining({ kind: "close", code: 1006, clean: false }));
-    expect(trace.endpoint).toBe("happy-otter-123.convex.cloud");
-    expect(trace.sdk).toBe(convexVersion);
+    expect(ControlledSocket.sockets).toHaveLength(45);
 
-    // Restore only the transport, not Clerk or the provider. The pending token
-    // is sent on reconnect; auth still requires the server's acknowledgement.
     const socket = ControlledSocket.sockets.at(-1)!;
     await act(async () => { socket.open(); });
     expect(state.isAuthenticated).toBe(false);
@@ -137,7 +120,6 @@ describe("real Convex auth boundary", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(ControlledSocket.sockets).toHaveLength(1);
     expect(ControlledSocket.sockets[0].readyState).toBe(0);
-    expect(transportDiagnostic()!.events.some((event) => event.kind === "client-close")).toBe(false);
     expect(state).toMatchObject({ isLoading: true, isAuthenticated: false });
     const socket = ControlledSocket.sockets[0];
     await act(async () => { socket.open(); });

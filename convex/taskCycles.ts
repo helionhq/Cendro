@@ -5,13 +5,7 @@ export type JdRecurrence = (typeof jdRecurrences)[number];
 
 export type JdCycle = { start: number; end: number };
 
-/**
- * A task's cycle grid: its frequency plus, for month-based frequencies, the
- * day its cycles end (see src/lib/jd-cycle-end.ts). Two schedules share
- * cycles only when both parts match.
- */
 export type JdSchedule = { recurrence: JdRecurrence; cycleEndMonthDay?: number };
-/** A bare recurrence is its calendar-aligned schedule. */
 export type JdGrid = JdRecurrence | JdSchedule;
 
 export function jdSchedule(grid: JdGrid): JdSchedule {
@@ -22,13 +16,11 @@ export function sameJdGrid(a: { recurrence: JdRecurrence | null; cycleEndMonthDa
   return a.recurrence === b.recurrence && a.cycleEndMonthDay === b.cycleEndMonthDay;
 }
 
-export const defaultTimeZone = "Etc/GMT-5"; // GMT+5 fallback when the browser/company timezone is unavailable.
+export const defaultTimeZone = "Etc/GMT-5";
 
 const dayMs = 86_400_000;
-const mondayAnchorDay = 4; // 1970-01-05, a stable Monday anchor for week windows.
+const mondayAnchorDay = 4;
 const partFormatters = new Map<string, Intl.DateTimeFormat>();
-// Constructing an Intl.DateTimeFormat costs ~200µs, and every cycle helper
-// resolves its zone, so cycle walks must not re-validate a zone per call.
 const resolvedTimeZones = new Map<string, string>();
 
 export function timeZoneOrDefault(timeZone?: string | null) {
@@ -86,12 +78,10 @@ function localDayIndex(parts: { year: number; month: number; day: number }) {
   return floorDiv(Date.UTC(parts.year, parts.month - 1, parts.day), dayMs);
 }
 
-/** Calendar-date index of the instant's local date (UTC-indexed day count). */
 export function localDayIndexAt(ms: number, timeZone?: string | null) {
   return localDayIndex(localParts(ms, timeZoneOrDefault(timeZone)));
 }
 
-/** UTC instant of local midnight starting `dayIndex` in the given time zone. */
 export function localDayBoundaryUtc(dayIndex: number, timeZone?: string | null) {
   return boundaryUtc(timeZoneOrDefault(timeZone), localDateFromDayIndex(dayIndex));
 }
@@ -109,10 +99,6 @@ function boundaryUtc(timeZone: string, parts: { year: number; month: number; day
   return localToUtc(timeZone, parts.year, parts.month, parts.day, 0, 0, 0);
 }
 
-/**
- * UTC instant of local midnight for a calendar date, or null when the
- * year/month/day do not describe a real date (e.g. February 30).
- */
 export function localDayStart(timeZone: string | null | undefined, year: number, month: number, day: number): number | null {
   if (!Number.isInteger(month) || month < 1 || month > 12) return null;
   if (!Number.isInteger(day) || day < 1 || day > 31) return null;
@@ -180,11 +166,4 @@ export function currentJdCycle(grid: JdGrid, now = Date.now(), timeZone?: string
   const start = boundaryUtc(zone, startParts);
   return { start, end: nextJdCycleStart(start, recurrence, zone) };
 }
-
-export function previousJdCycle(grid: JdGrid, now = Date.now(), timeZone?: string | null): JdCycle {
-  const current = currentJdCycle(grid, now, timeZone);
-  const start = previousJdCycleStart(current.start, grid, timeZone);
-  return { start, end: current.start };
-}
-
 

@@ -55,7 +55,6 @@ async function accept() {
 
 test("acceptance displays Convex application errors, announces them, and permits retry", async () => {
   const failure = new ConvexError("This invitation was sent to a different email address.");
-  // Production's transport message does not contain the application payload.
   failure.message = "[CONVEX M(invitations:accept)] [Request ID: abc] Server Error Called by client";
   mocks.accept.mockRejectedValueOnce(failure).mockResolvedValueOnce({ companyId: "company" });
   await mount();

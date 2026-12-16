@@ -36,7 +36,6 @@ vi.mock("convex/react", () => {
     useMutation: () => mutate,
   };
 });
-// Only replace third-party portal/geometry behavior; render the actual forms.
 vi.mock("@radix-ui/react-dialog", () => ({
   Root: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null,
   Portal: ({ children }: { children: ReactNode }) => children,
@@ -66,7 +65,6 @@ let root: Root | undefined;
 let container: ReturnType<typeof createMockElement>;
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; });
 
-// Query rendered labels/buttons and dispatch clicks through the shared DOM host.
 function nodes(node: any): any[] { return [node, ...(node.children ?? []).flatMap(nodes)]; }
 function text(node: any): string { return node.nodeValue ?? node.textContent ?? (node.children ?? []).map(text).join(""); }
 async function click(label: string) {

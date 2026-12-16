@@ -51,7 +51,7 @@ export function listPreviewOffsets(rows: readonly ListRowBounds[], nextIds: read
   return offsets;
 }
 
-// dragmove is dispatched before operation.position is updated by dnd-kit.
+// dnd-kit dispatches dragmove before it updates operation.position.
 export function listMovePoint(event: { to?: Point; by?: Partial<Point>; operation: { position: { current: Point } } }): Point {
   return event.to ?? {
     x: event.operation.position.current.x + (event.by?.x ?? 0),

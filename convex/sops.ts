@@ -7,12 +7,11 @@ import type { Capability } from "../src/lib/permissions";
 import { sopListOrderLimit, sopListOrderMaxSerializedBytes } from "../src/lib/sop-list-sort";
 import { sopListPreferenceResultValidator, sopListSortValidator } from "./sopListPreferences";
 import schema from "./schema";
-import { assertCapability, buildSopVisibilityContext, getManagedMembershipIds, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireMembership, scopedMembershipIds, sopDeleteCapability, sopListScopeAuth, sopManageCapability, sopScopeRowsFor, visibleSop, visibleSopForSelf, type SopListRowAuth, type SopVisibilityContext } from "./permissions";
+import { assertCapability, buildSopVisibilityContext, getManagedMembershipIds, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireCompanyAccess, scopedMembershipIds, sopDeleteCapability, sopListScopeAuth, sopManageCapability, sopScopeRowsFor, visibleSop, visibleSopForSelf, type SopListRowAuth, type SopVisibilityContext } from "./permissions";
 import { nonEmpty } from "./validation";
 import { nextReference } from "./references";
 import { scanUntil } from "./queryLimits";
 import { paletteSearchInput, searchPaletteRows } from "./searchText";
-
 
 async function assertTargets(ctx: any, companyId: Id<"companies">, args: { branchIds: Id<"branches">[]; departmentIds: Id<"departments">[]; userMembershipIds: Id<"companyMemberships">[] }) {
   for (const branchId of args.branchIds) { const branch = await ctx.db.get(branchId); if (!branch || branch.companyId !== companyId) throw new ConvexError("Branch not found."); }
@@ -29,9 +28,6 @@ async function getManagedScopeTargets(ctx: MutationCtx | QueryCtx, companyId: Id
     ctx.db.query("managerDepartmentScopes").withIndex("by_managerMembershipId_and_departmentId", (q) => q.eq("managerMembershipId", membership._id)).take(500),
   ]);
   const branchIds = new Set<Id<"branches">>(managedBranches.map((row) => row.branchId));
-  // Assignment-derived branches must join branchIds before the department
-  // queries run — departments are loaded per branch, so a branch added later
-  // would contribute no departments.
   const assignmentLists = await Promise.all([...userIds].map((userId) => ctx.db.query("userBranchAssignments").withIndex("by_membershipId_and_branchId", (q) => q.eq("membershipId", userId)).take(500)));
   for (const assignments of assignmentLists) {
     for (const assignment of assignments) branchIds.add(assignment.branchId);
@@ -109,7 +105,6 @@ async function canDeleteSopTargets(
   for (const u of targets.userMembershipIds) if (!managed.userIds.has(u)) return false;
   return true;
 }
-const sopViewValidator = v.union(v.literal("all"), v.literal("my"));
 const sopScopeFilterValidator = v.union(v.literal("all"), v.literal("company"), v.literal("branch"), v.literal("department"), v.literal("user"));
 async function deleteScopeRows(ctx: any, sopId: Id<"sops">) {
   while (true) {
@@ -171,100 +166,6 @@ async function withScopes(ctx: QueryCtx, sop: Doc<"sops">, membership: Doc<"comp
   return { ...sop, branchIds, departmentIds, userMembershipIds, scopeTargetName, scopeTargetUser, canUpdate, canDelete };
 }
 
-async function sopMatchesFilters(ctx: QueryCtx, sop: Doc<"sops">, args: { scope?: "all" | Doc<"sops">["scopeType"]; branchId?: Id<"branches">; userMembershipId?: Id<"companyMemberships"> }, auth?: SopListRowAuth) {
-  if (args.scope && args.scope !== "all" && sop.scopeType !== args.scope) return false;
-  if (args.branchId) {
-    if (sop.scopeType === "branch") {
-      const rows = await sopScopeRowsFor(ctx, sop._id, "sopBranchScopes");
-      if (!rows.some((row) => row.branchId === args.branchId)) return false;
-    } else if (sop.scopeType === "department") {
-      const rows = await sopScopeRowsFor(ctx, sop._id, "sopDepartmentScopes");
-      let matchesBranch = false;
-      for (const row of rows) {
-        const department = auth?.departmentById ? await auth.departmentById(row.departmentId) : await ctx.db.get(row.departmentId);
-        if (department?.companyId === sop.companyId && department.branchId === args.branchId) matchesBranch = true;
-      }
-      if (!matchesBranch) return false;
-    } else {
-      return false;
-    }
-  }
-  if (args.userMembershipId) {
-    const rows = await sopScopeRowsFor(ctx, sop._id, "sopUserScopes");
-    if (!rows.some((row) => row.userMembershipId === args.userMembershipId)) return false;
-  }
-  return true;
-}
-
-async function sopVisibleForView(ctx: QueryCtx, companyId: Id<"companies">, membership: Doc<"companyMemberships">, sop: Doc<"sops">, view: "all" | "my" | undefined, visibility: SopVisibilityContext | null, caps: Set<Capability>, canUseAllView: boolean, auth?: SopListRowAuth) {
-  if (view === "all" && canUseAllView) return await visibleSop(ctx, companyId, membership, sop, visibility, caps, undefined, auth);
-  if (!caps.has("sops:view:self")) return false;
-  return await visibleSopForSelf(ctx, companyId, membership, sop, undefined, auth);
-}
-
-// Page size for the legacy scan-until-filled path; scans continue until the
-// requested count is collected or the company index is exhausted, so sparse
-// matches beyond the first page are not silently dropped. A total ceiling
-// keeps the single-transaction query under Convex read limits — hitting it
-// fails loudly rather than silently returning partial results.
-const FILTERED_SOP_SCAN_CEILING = 1000;
-
-async function filteredSopRows(ctx: QueryCtx, args: { companyId: Id<"companies">; search?: string; view?: "all" | "my"; scope?: "all" | Doc<"sops">["scopeType"]; branchId?: Id<"branches">; userMembershipId?: Id<"companyMemberships">; limit: number }) {
-  const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
-  const company = await ctx.db.get(args.companyId);
-  const visibility = await buildSopVisibilityContext(ctx, args.companyId, membership, caps);
-  const auth = sopListAuth(ctx, args.companyId, membership, caps);
-  const canUseAllView = caps.has("sops:view:company") || caps.has("sops:view:managed");
-  const search = args.search?.trim().toLowerCase();
-  const { kept, exhausted } = await scanUntil(
-    ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc"),
-    FILTERED_SOP_SCAN_CEILING,
-    args.limit,
-    async (sop) => {
-      if (search && !sop.reference.toLowerCase().includes(search) && !sop.title.toLowerCase().includes(search) && !sop.content.toLowerCase().includes(search)) return false;
-      if (!(await sopVisibleForView(ctx, args.companyId, membership, sop, args.view, visibility, caps, canUseAllView, auth))) return false;
-      if (!(await sopMatchesFilters(ctx, sop, args, auth))) return false;
-      return true;
-    },
-  );
-  // A short result after an exhausted index is legitimate; only a scan cut off
-  // by the ceiling is an incomplete result worth failing loudly on.
-  if (!exhausted && kept.length < args.limit) {
-    throw new ConvexError("Too many SOPs to scan. Narrow the filters or use the paginated list endpoint.");
-  }
-  return await Promise.all(kept.map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)));
-}
-
-export const list = query({
-  args: { companyId: v.id("companies"), search: v.optional(v.string()), view: v.optional(sopViewValidator), scope: v.optional(sopScopeFilterValidator), branchId: v.optional(v.id("branches")), userMembershipId: v.optional(v.id("companyMemberships")), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
-    const company = await ctx.db.get(args.companyId);
-    const visibility = await buildSopVisibilityContext(ctx, args.companyId, membership, caps);
-    const canUseAllView = caps.has("sops:view:company") || caps.has("sops:view:managed");
-    const auth = sopListAuth(ctx, args.companyId, membership, caps);
-    // Visibility/search filtering happens after database pagination, so pages may contain fewer items than requested; continuation tokens still advance correctly.
-    const page = await ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc").paginate(args.paginationOpts);
-    const search = args.search?.trim().toLowerCase();
-    const keepFlags = await Promise.all(page.page.map(async (sop) => {
-      if (!(await sopVisibleForView(ctx, args.companyId, membership, sop, args.view, visibility, caps, canUseAllView, auth))) return false;
-      if (!(await sopMatchesFilters(ctx, sop, args, auth))) return false;
-      if (search && !sop.reference.toLowerCase().includes(search) && !sop.title.toLowerCase().includes(search) && !sop.content.toLowerCase().includes(search)) return false;
-      return true;
-    }));
-    const kept = page.page.filter((_, index) => keepFlags[index]);
-    const out = await Promise.all(kept.map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)));
-    return { ...page, page: out };
-  },
-});
-
-export const listRows = query({
-  args: { companyId: v.id("companies"), search: v.optional(v.string()), view: v.optional(sopViewValidator), scope: v.optional(sopScopeFilterValidator), branchId: v.optional(v.id("branches")), userMembershipId: v.optional(v.id("companyMemberships")) },
-  handler: async (ctx, args) => await filteredSopRows(ctx, { ...args, limit: 200 }),
-});
-
-// Full content is deliberately excluded from list rows: the list only needs it
-// for search, which the server-side search_content index now handles.
 const { content: _sopContentField, ...sopOrderingSopFields } = schema.tables.sops.validator.fields;
 const sopOrderingRowValidator = v.object({
   _id: v.id("sops"),
@@ -284,13 +185,11 @@ const sopOrderingRowValidator = v.object({
   filterBranchIds: v.array(v.id("branches")),
 });
 
-// The list sorts and orders SOPs in the browser, so it reads every authorized SOP through
-// bounded pages and filters locally instead of letting the server drop rows it never saw.
 export const listOrderingRows = query({
   args: { companyId: v.id("companies"), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(sopOrderingRowValidator),
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const company = await ctx.db.get(args.companyId);
     const visibility = await buildSopVisibilityContext(ctx, args.companyId, membership, caps);
     const auth = sopListAuth(ctx, args.companyId, membership, caps);
@@ -320,7 +219,6 @@ export const listOrderingRows = query({
       }
       return {
         ...row,
-        // The self capability is checked here because visibleSopForSelf alone does not enforce it.
         matchesMyView: caps.has("sops:view:self") && myViewFlags[index],
         filterBranchIds,
       };
@@ -329,16 +227,9 @@ export const listOrderingRows = query({
   },
 });
 
-/**
- * Server-side content search over the sops search index, so the browser list no
- * longer needs every SOP's full content to answer a body-text query.
- */
 const CONTENT_SEARCH_TARGET = 100;
 const CONTENT_SEARCH_SCAN_BUDGET = 500;
 
-// Full-text hits arrive ranked by the index before any visibility filtering,
-// so keep paging until enough *visible* matches collect or the scan budget
-// ends — a first page of inaccessible hits must not hide real matches.
 async function visibleContentMatches(
   ctx: MutationCtx | QueryCtx,
   companyId: Id<"companies">,
@@ -363,7 +254,7 @@ export const contentSearchIds = query({
   args: { companyId: v.id("companies"), query: v.string() },
   returns: v.object({ ids: v.array(v.id("sops")), truncated: v.boolean() }),
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const needle = args.query.trim();
     if (!needle) return { ids: [], truncated: false };
     const visibility = await buildSopVisibilityContext(ctx, args.companyId, membership, caps);
@@ -373,7 +264,6 @@ export const contentSearchIds = query({
   },
 });
 
-// Only indexed title matches or the requested reference range are considered.
 export const search = query({
   args: { companyId: v.id("companies"), query: v.string() },
   returns: v.object({
@@ -383,7 +273,7 @@ export const search = query({
   handler: async (ctx, args) => {
     const input = paletteSearchInput(args.query);
     if (!input) return { sops: [], truncated: false };
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     if (!["sops:view:company", "sops:view:managed", "sops:view:self"].some((capability) => caps.has(capability as Capability))) {
       return { sops: [], truncated: false };
     }
@@ -439,7 +329,6 @@ function assertSopListOrderInput(orderedIds: Id<"sops">[]) {
   }
 }
 
-// Concurrently created SOPs are appended by restoration, so the vector only has to be accessible.
 async function validateSopListOrder(
   ctx: MutationCtx,
   companyId: Id<"companies">,
@@ -463,7 +352,7 @@ export const getListPreference = query({
   args: { companyId: v.id("companies") },
   returns: sopListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     return sopListPreferenceResult(await getSopListPreference(ctx, args.companyId, membership._id));
   },
 });
@@ -472,7 +361,7 @@ export const setListSort = mutation({
   args: { companyId: v.id("companies"), sort: sopListSortValidator, expectedRevision: v.number() },
   returns: sopListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership } = await requireMembership(ctx, args.companyId);
+    const { membership } = await requireCompanyAccess(ctx, args.companyId);
     const preference = await getSopListPreference(ctx, args.companyId, membership._id);
     assertExpectedSopPreferenceRevision(preference, args.expectedRevision);
     const now = Date.now();
@@ -500,7 +389,7 @@ export const saveListOrder = mutation({
   args: { companyId: v.id("companies"), orderedIds: v.array(v.id("sops")), expectedRevision: v.number() },
   returns: sopListPreferenceResultValidator,
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     assertSopListOrderInput(args.orderedIds);
     const preference = await getSopListPreference(ctx, args.companyId, membership._id);
     assertExpectedSopPreferenceRevision(preference, args.expectedRevision);
@@ -527,14 +416,14 @@ export const saveListOrder = mutation({
   },
 });
 
-export const get = query({ args: { companyId: v.id("companies"), sopId: v.id("sops") }, handler: async (ctx, args) => { const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId); const sop = await ctx.db.get(args.sopId); if (!sop || sop.companyId !== args.companyId || !(await visibleSop(ctx, args.companyId, membership, sop, undefined, caps))) throw new ConvexError("SOP not found."); const company = await ctx.db.get(args.companyId); return await withScopes(ctx, sop, membership, company?.name, caps); } });
+export const get = query({ args: { companyId: v.id("companies"), sopId: v.id("sops") }, handler: async (ctx, args) => { const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId); const sop = await ctx.db.get(args.sopId); if (!sop || sop.companyId !== args.companyId || !(await visibleSop(ctx, args.companyId, membership, sop, undefined, caps))) throw new ConvexError("SOP not found."); const company = await ctx.db.get(args.companyId); return await withScopes(ctx, sop, membership, company?.name, caps); } });
 
 const scopeOptionCapabilities: Capability[] = ["sops:manage:branch", "sops:manage:department", "sops:manage:user"];
 
 export const scopeOptions = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     if (!scopeOptionCapabilities.some((capability) => capabilities.has(capability))) throw new ConvexError("You do not have access to do that.");
     const canUseBranch = capabilities.has("sops:manage:branch");
     const canUseDepartment = capabilities.has("sops:manage:department");
@@ -565,7 +454,7 @@ export const scopeOptions = query({
 export const filterOptions = query({
   args: { companyId: v.id("companies") },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const canFilterManaged = caps.has("sops:view:company") || caps.has("sops:view:managed") || caps.has("sops:manage:company") || caps.has("sops:manage:branch") || caps.has("sops:manage:department") || caps.has("sops:manage:user");
     if (!canFilterManaged) return { branches: [], departments: [], users: [] };
 
@@ -654,7 +543,7 @@ export const update = mutation({
     userMembershipIds: v.optional(v.array(v.id("companyMemberships"))),
   },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const sop = await ctx.db.get(args.sopId);
     if (!sop || sop.companyId !== args.companyId || !(await visibleSop(ctx, args.companyId, membership, sop, undefined, capabilities))) throw new ConvexError("SOP not found.");
     assertCapability(capabilities, sopManageCapability(sop.scopeType));
@@ -693,7 +582,7 @@ export const update = mutation({
 export const updateScope = mutation({
   args: { companyId: v.id("companies"), sopId: v.id("sops"), scopeType: v.union(v.literal("company"), v.literal("branch"), v.literal("department"), v.literal("user")), branchIds: v.array(v.id("branches")), departmentIds: v.optional(v.array(v.id("departments"))), userMembershipIds: v.array(v.id("companyMemberships")) },
   handler: async (ctx, args) => {
-    const { membership, capabilities } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const sop = await ctx.db.get(args.sopId);
     if (!sop || sop.companyId !== args.companyId || !(await visibleSop(ctx, args.companyId, membership, sop, undefined, capabilities))) throw new ConvexError("SOP not found.");
     assertCapability(capabilities, sopManageCapability(sop.scopeType));
@@ -713,7 +602,7 @@ export const updateScope = mutation({
 });
 
 async function purgeSop(ctx: MutationCtx, companyId: Id<"companies">, sopId: Id<"sops">) {
-  const { membership, user, capabilities } = await requireMembership(ctx, companyId);
+  const { membership, user, capabilities } = await requireCompanyAccess(ctx, companyId);
   const sop = await ctx.db.get(sopId);
   if (!sop || sop.companyId !== companyId || !(await visibleSop(ctx, companyId, membership, sop, undefined, capabilities))) throw new ConvexError("SOP not found.");
   assertCapability(capabilities, sopDeleteCapability(sop.scopeType));
@@ -738,10 +627,6 @@ export const removeBulk = mutation({
   },
 });
 
-// Agent SOP search uses the FTS index for content and a bounded substring scan
-// for title/reference (which FTS cannot express). Both paths stop at best-effort
-// targets rather than throwing, so a large workspace still returns its
-// reachable matches instead of failing on the filtered-scan ceiling.
 const AI_SOP_TITLE_TARGET = 24;
 const AI_SOP_TITLE_SCAN_BUDGET = 500;
 const AI_SOP_CONTENT_TARGET = 24;
@@ -757,46 +642,44 @@ export const aiListSops = query({
     const limit = Math.min(Math.max(Math.floor(args.limit ?? 12), 1), 25);
     const scope = args.scope === "all" ? undefined : args.scope;
     const needle = args.query?.trim();
-    if (!needle) {
-      const rows = await filteredSopRows(ctx, { companyId: args.companyId, view: "all", scope, limit });
-      return rows.map(aiSopListRow);
-    }
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const company = await ctx.db.get(args.companyId);
     const visibility = await buildSopVisibilityContext(ctx, args.companyId, membership, caps);
     const auth = sopListAuth(ctx, args.companyId, membership, caps);
-    const lower = needle.toLowerCase();
     const inScope = (sop: Doc<"sops">) => scope === undefined || sop.scopeType === scope;
-    const titleScan = async () =>
-      (
-        await scanUntil(
-          ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc"),
-          AI_SOP_TITLE_SCAN_BUDGET,
-          AI_SOP_TITLE_TARGET,
-          async (sop) => {
-            if (!inScope(sop) || !(sop.reference.toLowerCase().includes(lower) || sop.title.toLowerCase().includes(lower))) return false;
-            return await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth);
-          },
-        )
-      ).kept;
-    const [contentResult, titleRows] = await Promise.all([
+    const toRows = async (sops: Doc<"sops">[]) =>
+      (await Promise.all(sops.slice(0, limit).map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)))).map(aiSopListRow);
+    const budgetEnded = (found: number, target: number, exhausted: boolean) => !exhausted && found < target;
+    const newest = () => ctx.db.query("sops").withIndex("by_company", (q) => q.eq("companyId", args.companyId)).order("desc");
+    if (!needle) {
+      const { kept, exhausted } = await scanUntil(newest(), AI_SOP_TITLE_SCAN_BUDGET, limit,
+        async (sop) => inScope(sop) && await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth));
+      return { rows: await toRows(kept), truncated: budgetEnded(kept.length, limit, exhausted) };
+    }
+    const lower = needle.toLowerCase();
+    const [content, title] = await Promise.all([
       visibleContentMatches(ctx, args.companyId, needle, membership, caps, visibility, AI_SOP_CONTENT_TARGET, AI_SOP_CONTENT_SCAN_BUDGET, auth),
-      titleScan(),
+      scanUntil(newest(), AI_SOP_TITLE_SCAN_BUDGET, AI_SOP_TITLE_TARGET, async (sop) => {
+        if (!inScope(sop) || !(sop.reference.toLowerCase().includes(lower) || sop.title.toLowerCase().includes(lower))) return false;
+        return await visibleSop(ctx, args.companyId, membership, sop, visibility, caps, undefined, auth);
+      }),
     ]);
     const candidates = new Map<string, Doc<"sops">>();
-    for (const sop of titleRows) candidates.set(sop._id, sop);
-    for (const sop of contentResult.sops) {
+    for (const sop of title.kept) candidates.set(sop._id, sop);
+    for (const sop of content.sops) {
       if (inScope(sop)) candidates.set(sop._id, sop);
     }
-    const rows = await Promise.all([...candidates.values()].slice(0, limit).map((sop) => withScopes(ctx, sop, membership, company?.name, caps, auth)));
-    return rows.map(aiSopListRow);
+    return {
+      rows: await toRows([...candidates.values()]),
+      truncated: budgetEnded(title.kept.length, AI_SOP_TITLE_TARGET, title.exhausted) || budgetEnded(content.sops.length, AI_SOP_CONTENT_TARGET, content.exhausted),
+    };
   },
 });
 
 export const aiGet = query({
   args: { companyId: v.id("companies"), sopId: v.id("sops") },
   handler: async (ctx, args) => {
-    const { membership, capabilities: caps } = await requireMembership(ctx, args.companyId);
+    const { membership, capabilities: caps } = await requireCompanyAccess(ctx, args.companyId);
     const sop = await ctx.db.get(args.sopId);
     if (!sop || sop.companyId !== args.companyId || !(await visibleSop(ctx, args.companyId, membership, sop, undefined, caps))) throw new ConvexError("SOP not found.");
     const company = await ctx.db.get(args.companyId);

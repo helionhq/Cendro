@@ -1,34 +1,20 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { createContext, useContext, useMemo, useState } from "react";
-import { useConvexAuth, useConvexConnectionState, useQuery } from "convex/react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { useConvexAuth, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { loadingStage, type ShellConnection, type ShellLoadingStage } from "@/lib/shell-access";
 
-export type CompanyAccess = {
-  company: { _id: Id<"companies">; name: string; timeZone?: string };
-  membership: { _id: Id<"companyMemberships">; role: string; active: boolean; firstName?: string; secondName?: string };
-  displayName?: string;
-  capabilities: string[];
-};
-
-type AccessStatus = "loading" | "signedOut" | "convexUnauthenticated" | "profileMissing" | "noCompanies" | "ready";
-
-type AccessResult =
-  | { status: "signedOut" }
-  | { status: "convexUnauthenticated" }
-  | { status: "profileMissing"; email: string | null }
-  | { status: "noCompanies"; email: string }
-  | { status: "ready"; email: string; companies: CompanyAccess[] };
+type AccessResult = FunctionReturnType<typeof api.companies.accessStatus>;
+export type CompanyAccess = Extract<AccessResult, { status: "ready" }>["companies"][number];
+export type AccessStatus = AccessResult["status"] | "loading" | "convexUnauthenticated";
+export type LoadingStage = "session" | "convex-auth" | "data";
 
 type Ctx = {
   accessStatus: AccessStatus;
-  /** Which boot stage is still pending while accessStatus === "loading"; null otherwise. */
-  loadingStage: ShellLoadingStage | null;
-  /** Convex WebSocket diagnostics for stall reporting; null before client subscription. */
-  connection: ShellConnection | null;
+  loadingStage: LoadingStage | null;
   email: string | null;
   companies: CompanyAccess[];
   activeCompanyId: Id<"companies"> | null;
@@ -37,54 +23,49 @@ type Ctx = {
 };
 
 const Context = createContext<Ctx | null>(null);
+const COMPANY_KEY = "cendro.company";
+
+function storedCompanyId() {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(COMPANY_KEY) as Id<"companies"> | null;
+  } catch {
+    return null;
+  }
+}
 
 export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const { isLoaded, isSignedIn } = useAuth();
   const { isLoading: convexAuthLoading, isAuthenticated } = useConvexAuth();
-  const connectionState = useConvexConnectionState();
-  const queryResult = useQuery(api.companies.accessStatus, isLoaded && isSignedIn && isAuthenticated ? {} : "skip") as AccessResult | undefined;
-  const accessStatus: AccessStatus = !isLoaded || (isSignedIn && convexAuthLoading) ? "loading" : !isSignedIn ? "signedOut" : !isAuthenticated ? "convexUnauthenticated" : queryResult?.status ?? "loading";
-  const stage = loadingStage({
-    clerkLoaded: isLoaded,
-    clerkSignedIn: isSignedIn === true,
-    convexAuthLoading,
-    convexAuthenticated: isAuthenticated,
-    accessPending: queryResult === undefined,
-  });
-  const connection: ShellConnection = useMemo(
-    () => ({
-      isWebSocketConnected: connectionState.isWebSocketConnected,
-      hasEverConnected: connectionState.hasEverConnected,
-      connectionRetries: connectionState.connectionRetries,
-    }),
-    [connectionState],
-  );
-  const companies = useMemo(() => (queryResult?.status === "ready" ? queryResult.companies : []), [queryResult]);
-  const email = queryResult && "email" in queryResult ? queryResult.email : null;
-  const [selectedCompanyId, setSelectedCompanyId] = useState<Id<"companies"> | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return localStorage.getItem("cendro.company") as Id<"companies"> | null;
-    } catch {
-      return null; // Blocked storage must not prevent the app from hydrating.
-    }
-  });
+  const access = useQuery(api.companies.accessStatus, isLoaded && isSignedIn && isAuthenticated ? {} : "skip");
+  const accessStatus: AccessStatus =
+    !isLoaded || (isSignedIn && convexAuthLoading) ? "loading"
+    : !isSignedIn ? "signedOut"
+    : !isAuthenticated ? "convexUnauthenticated"
+    : access?.status ?? "loading";
+  const loadingStage: LoadingStage | null =
+    !isLoaded ? "session"
+    : !isSignedIn ? null
+    : !isAuthenticated ? (convexAuthLoading ? "convex-auth" : null)
+    : access === undefined ? "data"
+    : null;
+  const companies = useMemo(() => (access?.status === "ready" ? access.companies : []), [access]);
+  const email = (access && "email" in access ? access.email : null) ?? null;
+  const [selectedCompanyId, setSelectedCompanyId] = useState(storedCompanyId);
 
   const active = companies.find((c) => c.company._id === selectedCompanyId) ?? companies.find((c) => c.membership.active) ?? companies[0] ?? null;
   const activeCompanyId = active?.company._id ?? null;
 
-  const setActiveCompanyId = (id: Id<"companies">) => {
+  const setActiveCompanyId = useCallback((id: Id<"companies">) => {
     try {
-      localStorage.setItem("cendro.company", id);
-    } catch {
-      // Workspace selection still works for this tab when storage is blocked.
-    }
+      localStorage.setItem(COMPANY_KEY, id);
+    } catch {}
     setSelectedCompanyId(id);
-  };
+  }, []);
 
   const value = useMemo(
-    () => ({ accessStatus, loadingStage: stage, connection, email, companies, activeCompanyId, setActiveCompanyId, active }),
-    [accessStatus, stage, connection, email, companies, activeCompanyId, active],
+    () => ({ accessStatus, loadingStage, email, companies, activeCompanyId, setActiveCompanyId, active }),
+    [accessStatus, loadingStage, email, companies, activeCompanyId, setActiveCompanyId, active],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

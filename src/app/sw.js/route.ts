@@ -3,8 +3,6 @@ import { join } from "node:path";
 
 export const dynamic = "force-static";
 
-// Baked per build: each deploy serves different worker bytes, so browsers see a
-// real update even when the app — not the worker script — changed.
 const BUILD_VERSION =
   process.env.NEXT_PUBLIC_APP_BUILD ?? "dev";
 

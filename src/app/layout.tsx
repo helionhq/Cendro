@@ -16,8 +16,6 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  // Keeps fixed dialogs and the detail drawer inside the visible area when the
-  // mobile keyboard opens.
   interactiveWidget: "resizes-content",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#eef0f1" },

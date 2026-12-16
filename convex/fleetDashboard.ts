@@ -68,10 +68,6 @@ function odometerDistance(trip: Doc<"fleetTrips">) {
   return trip.endOdometerMeters - trip.startOdometerMeters;
 }
 
-/**
- * Fleet overview: KPIs, the live vehicle board, attention items and upcoming
- * service. Bounded reads only; fuel analytics live in `fleet.fuelInsights`.
- */
 export const overview = query({
   args: { companyId: v.id("companies"), now: v.number() },
   handler: async (ctx, args) => {
@@ -195,10 +191,6 @@ export const overview = query({
   },
 });
 
-/**
- * Trend panels: tracker km per local day, trips by destination, and a merged
- * recent-activity list.
- */
 export const activity = query({
   args: { companyId: v.id("companies"), now: v.number() },
   handler: async (ctx, args) => {
@@ -353,10 +345,6 @@ export const activity = query({
   },
 });
 
-/**
- * Day-by-day vehicle timeline: tracker trips with their matched logged trip,
- * logged trips that had no tracker segment, and stored alerts.
- */
 export const vehicleTimeline = query({
   args: {
     companyId: v.id("companies"),
@@ -411,7 +399,6 @@ export const vehicleTimeline = query({
     ]);
 
     const loggedById = new Map(loggedResult.rows.map((trip) => [trip._id, trip]));
-    // Match rows are opened as the trip sheet, which needs the driver name.
     const driverNames = new Map<Id<"fleetDrivers">, string | null>();
     for (const trip of loggedResult.rows) {
       if (driverNames.has(trip.driverId)) continue;

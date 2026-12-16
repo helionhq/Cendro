@@ -1,7 +1,3 @@
-/**
- * AI Chat server persistence HMAC verification and signing.
- * Uses Web Crypto API (supported in Node.js and Convex runtimes).
- */
 
 export function createAiPersistencePayload(params: {
   companyId: string;

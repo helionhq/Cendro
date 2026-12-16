@@ -27,7 +27,6 @@ describe("command palette search", () => {
       dueDate: Date.now() + 86_400_000,
       assigneeMembershipIds: [f.adminM],
     });
-    // Same needle in another company must not leak into Company A results.
     await f.asUser("adminB").mutation(api.tasks.createJd, {
       companyId: f.companyB,
       title: "Deep clean fryer",
@@ -45,14 +44,12 @@ describe("command palette search", () => {
     const oneTimeByTitle = await f.asUser("adminA").query(api.tasks.searchOneTime, { companyId: f.companyA, query: "deep clean" });
     expect(oneTimeByTitle.tasks).toHaveLength(0);
 
-    // Lowercase, missing separators, and stripped padding zeros all match.
     const byCode = await f.asUser("adminA").query(api.tasks.searchJd, { companyId: f.companyA, query: "jd-1" });
     expect(byCode.tasks.map((row) => row._id)).toContain(jdTaskId);
 
     const byCode2 = await f.asUser("adminA").query(api.tasks.searchOneTime, { companyId: f.companyA, query: "TSK1" });
     expect(byCode2.tasks.map((row) => row._id)).toContain(oneTimeTaskId);
 
-    // The exact reference hits the index path directly.
     const exact = await f.asUser("adminA").query(api.tasks.searchJd, { companyId: f.companyA, query: "JD-001" });
     expect(exact.tasks.map((row) => row._id)).toContain(jdTaskId);
   });
@@ -71,7 +68,6 @@ describe("command palette search", () => {
     const legacy = await f.asUser("adminA").mutation(api.tasks.createOneTime, {
       companyId: f.companyA, title: "Legacy one-time entry", priority: "high", assigneeMembershipIds: [f.adminM],
     });
-    // These spellings are accepted and preserved by the spreadsheet importer.
     await f.t.run(async (ctx) => {
       await ctx.db.patch(imported, { reference: "JD-0001" });
       await ctx.db.patch(legacy, { reference: "OT-000000000000001" });
@@ -215,7 +211,6 @@ describe("command palette search", () => {
       userMembershipIds: [],
     });
 
-    // A key-less needle must not degenerate into a match-everything.
     const punctuation = await f.asUser("adminA").query(api.tasks.searchJd, { companyId: f.companyA, query: "--" });
     expect(punctuation.tasks).toHaveLength(0);
     const oneTimePunctuation = await f.asUser("adminA").query(api.tasks.searchOneTime, { companyId: f.companyA, query: "--" });
@@ -223,7 +218,6 @@ describe("command palette search", () => {
     const sopPunctuation = await f.asUser("adminA").query(api.sops.search, { companyId: f.companyA, query: "--" });
     expect(sopPunctuation.sops).toHaveLength(0);
 
-    // A prefix of the stored spelling matches like the old substring check did.
     const partial = await f.asUser("adminA").query(api.tasks.searchJd, { companyId: f.companyA, query: "jd-00" });
     expect(partial.tasks.map((row) => row._id)).toContain(jdTaskId);
   });
@@ -247,7 +241,6 @@ describe("command palette search", () => {
       userMembershipIds: [],
     });
 
-    // 1,100 newer rows push both records past the 1,000-row scan ceiling.
     await f.t.run(async (ctx) => {
       const now = Date.now();
       for (let index = 0; index < 1_100; index += 1) {
@@ -283,7 +276,6 @@ describe("command palette search", () => {
     const sops = await f.asUser("adminA").query(api.sops.search, { companyId: f.companyA, query: "sop1" });
     expect(sops.sops.map((row) => row._id)).toContain(oldSopId);
 
-    // A sparse title match must remain cheap even after 1,100 unrelated rows.
     const measured = await f.asUser("adminA").query(async (ctx) => {
       const tasks = await ctx.runQuery(api.tasks.searchJd, { companyId: f.companyA, query: "legacy check" });
       const sops = await ctx.runQuery(api.sops.search, { companyId: f.companyA, query: "legacy" });
@@ -340,16 +332,7 @@ describe("command palette search", () => {
 });
 
 describe("search scan helpers stream instead of paginating", () => {
-  // Convex allows only one `.paginate()` call per function execution; a second
-  // call — sequential or parallel — throws at runtime. convex-test does not
-  // enforce that rule, so the helpers that scan until they fill a result limit
-  // are pinned here to the `scanUntil` streaming path: reintroducing
-  // `.paginate()` in any of these bodies crashes on a real deployment while
-  // still passing every convex-test case above.
-  // Slices the source from each occurrence of `marker` to the next top-level
-  // declaration (a keyword at column 0). Function bodies are indented, so this
-  // needs no string or brace parsing. The last slice for a name is its
-  // implementation — overload signatures slice to the next signature.
+  // Convex allows one .paginate() per function execution but convex-test doesn't enforce it.
   const slicesOf = (file: string, marker: string): string[] => {
     const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
     const nextDecl = /\n(?:export |async function |function |const |interface |type |\/\/|\/\*)/;
@@ -364,7 +347,6 @@ describe("search scan helpers stream instead of paginating", () => {
 
   const sites: [file: string, marker: string][] = [
     ["searchText.ts", "export async function searchPaletteRows"],
-    ["sops.ts", "async function filteredSopRows("],
     ["sops.ts", "async function visibleContentMatches("],
     ["sops.ts", "export const aiListSops = query("],
   ];

@@ -23,11 +23,6 @@ const monthShortFormat = new Intl.DateTimeFormat("en-US", { month: "short", time
 const monthLongFormat = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
 const dayFormat = new Intl.DateTimeFormat("en-US", { day: "numeric", timeZone: "UTC" });
 
-/**
- * Parses a company-local YYYY-MM-DD string as a UTC calendar date. Every
- * formatter below reads it in UTC, so a client time zone can never shift the
- * displayed day.
- */
 export function parseDateField(value: string): Date | null {
   const match = datePattern.exec(value);
   if (!match) return null;
@@ -90,7 +85,6 @@ export function yearOf(value: string) {
   return parts(value)?.year ?? 0;
 }
 
-/** "19 – 25 Oct 2026", "28 Sep – 4 Oct 2026", "29 Dec 2025 – 4 Jan 2026". */
 export function weekRangeLabel(startDate: string, endDate: string) {
   const start = parts(startDate);
   const end = parts(endDate);
@@ -101,7 +95,6 @@ export function weekRangeLabel(startDate: string, endDate: string) {
   return `${startPart} – ${end.day} ${monthShort(endDate)} ${end.year}`;
 }
 
-/** "19 – 25 Oct", "28 Sep – 4 Oct", "29 Dec 2025 – 4 Jan 2026". */
 export function weekRangeShort(startDate: string, endDate: string) {
   const start = parts(startDate);
   const end = parts(endDate);
@@ -112,7 +105,6 @@ export function weekRangeShort(startDate: string, endDate: string) {
   return `${startPart} – ${end.day} ${monthShort(endDate)}${crossYear ? ` ${end.year}` : ""}`;
 }
 
-/** "1–4 Oct" for a week bucket clipped to the selected month. */
 export function clippedWeekRange(startDate: string, endDate: string) {
   const start = parts(startDate);
   const end = parts(endDate);
@@ -121,7 +113,6 @@ export function clippedWeekRange(startDate: string, endDate: string) {
   return `${start.day} ${monthShort(startDate)}–${end.day} ${monthShort(endDate)}`;
 }
 
-/** "Mon 19 – Sun 25 Oct" for the week hero caption. */
 export function weekCaption(startDate: string, endDate: string) {
   const start = parseDateField(startDate);
   const end = parseDateField(endDate);
@@ -141,7 +132,6 @@ export function periodStepperLabel(period: Pick<PeriodKey, "unit" | "startDate" 
   return String(yearOf(period.startDate));
 }
 
-/** Hero card caption for the selected unit and mode. */
 export function heroCaption(
   mode: DashboardTab,
   period: { unit: DashboardUnit; startDate: string; endDate: string; isCurrent: boolean },
@@ -164,7 +154,6 @@ export function heroCaption(
   return mode === "jd" ? (period.isCurrent ? `${year} so far` : String(year)) : `Assigned in ${year}`;
 }
 
-/** "the week before", "September", "December 2025", "Q3", "Q4 2025", "2025". */
 export function previousPeriodLabel(period: { unit: DashboardUnit; startDate: string; previousDate: string }) {
   if (period.unit === "week") return "the week before";
   const previous = parts(period.previousDate);
@@ -179,7 +168,6 @@ export function previousPeriodLabel(period: { unit: DashboardUnit; startDate: st
   return String(previous.year);
 }
 
-/** Period name used in plain-language notes: "this week", "October", "Q4", "2026". */
 export function periodDisplayName(period: { unit: DashboardUnit; startDate: string }) {
   if (period.unit === "week") return "this week";
   if (period.unit === "month") return monthName(period.startDate);
@@ -200,7 +188,6 @@ export function comparison(current: number | null, previous: number | null, prev
 
 export type ChartBucketLabel = { primary: string; secondary?: string; title: string; aria: string };
 
-/** Labels for one bar: week buckets, month-unit weeks, and month-unit bars. */
 export function chartBucketLabel(
   unit: DashboardUnit,
   bucket: { startDate: string; endDate: string },
@@ -234,7 +221,6 @@ export function recurrenceSubline(recurrence: Frequency) {
   return recurrenceSublineLabels[recurrence];
 }
 
-/** "2 JDs · every working day" / "1 JD · once a month". */
 export function frequencySubline(recurrence: Frequency, jdCount: number) {
   const phrase = recurrenceSubline(recurrence);
   return `${jdCount} JD${jdCount === 1 ? "" : "s"} · ${phrase.charAt(0).toLowerCase()}${phrase.slice(1)}`;
@@ -245,7 +231,6 @@ export function joinedLabels(labels: string[]) {
   return `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
 }
 
-/** "Quarterly, Bi-yearly and Yearly JDs: none were due in October." */
 export function noneDueNote(labels: string[], periodName: string) {
   const when = periodName === "this week" ? "this week" : `in ${periodName}`;
   return `${joinedLabels(labels)} JDs: none were due ${when}.`;
@@ -285,7 +270,6 @@ export type DashboardLinkState = DashboardQueryState & {
   department?: string | null;
 };
 
-/** Canonical query string: only non-default values are written. */
 export function dashboardQueryString(state: DashboardLinkState) {
   const params = new URLSearchParams();
   if (state.tab !== "jd") params.set("tab", state.tab);

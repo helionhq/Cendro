@@ -160,29 +160,14 @@ export const defaultRoleCapabilities: Record<DefaultRoleName, Capability[]> = {
   ],
 };
 
-/**
- * Fallback capabilities for a membership whose role has no matching document
- * yet. Legacy deployments keep their built-in defaults until the company's
- * role records are seeded; unknown role names resolve to no access.
- */
 export function legacyRoleCapabilities(roleName: string): Capability[] {
   return defaultRoleCapabilities[roleName as DefaultRoleName] ?? [];
 }
 
-/**
- * Baseline capability set used to decide whether an invitation targets a
- * non-privileged member. Roles whose capabilities fit inside this set can be
- * granted by anyone allowed to invite; anything broader requires
- * company:manage_roles.
- */
 export const baselineInvitationCapabilities: readonly Capability[] = defaultRoleCapabilities.Employee;
 
 export type ScopeLevel = "any" | "company" | "managed" | "self";
 
-/**
- * Returns the highest scope present in the given scope list.
- * Order: "any" > "company" > "managed" > "self".
- */
 export function getHighestScope(
   scopes: readonly (ScopeLevel | string)[]
 ): ScopeLevel | null {

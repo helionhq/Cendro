@@ -168,10 +168,6 @@ export function LoadMore({
   );
 }
 
-/**
- * The app has no toast library; this is the inline status banner the UX spec
- * asks for. Success notices dismiss themselves; errors never do.
- */
 export function FleetNotice({
   message,
   onDismiss,
@@ -252,7 +248,6 @@ export function QueryError({
   );
 }
 
-/** A vehicle board card; the whole card is the link. */
 export function VehicleBoardCard({
   vehicle,
   now,
@@ -305,7 +300,7 @@ export function VehicleBoardCard({
 
       <span className="flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2 text-[12px] text-[var(--ink-muted)]">
         <span className="truncate">{lastUpdateLabel}</span>
-        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ink-faint)] transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ink-faint)]" aria-hidden="true" />
       </span>
     </Link>
   );

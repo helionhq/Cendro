@@ -3,7 +3,6 @@ export type SopTargetNameRow = {
   scopeTargetName?: string | null;
 };
 
-/** The one resolution of an SOP's Assigned To text, so sorting and rendering never disagree. */
 export function sopTargetName(sop: SopTargetNameRow, companyName?: string) {
   if (typeof sop.scopeTargetName === "string" && sop.scopeTargetName.trim()) return sop.scopeTargetName;
   if (sop.scopeType === "company") return companyName ?? "Company";

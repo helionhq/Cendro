@@ -71,13 +71,11 @@ function Card({ title, caption, children }: { title: string; caption?: string; c
         <span className="text-[13.5px] font-semibold text-[var(--ink)]">{title}</span>
         {caption && <span className="text-right text-[12.5px] text-[var(--ink-muted)]">{caption}</span>}
       </div>
-      {/* Tables switch on their own width: the 246px sidebar can leave a 768px viewport too narrow for the wide columns. */}
       <Inset className="@container px-3.5 py-1.5">{children}</Inset>
     </Frame>
   );
 }
 
-// Lists show the newest work up to a cap; the counts above them stay exact.
 function shownOf(shown: number, total: number) {
   return shown < total ? `Showing ${numberFormat.format(shown)} of ${numberFormat.format(total)}` : undefined;
 }
@@ -849,8 +847,6 @@ function useDashboardData({
   withFilters,
 }: DashboardQueryOptions) {
   const [cachedFilters, setCachedFilters] = useState<{ companyId: Id<"companies">; filters: DashboardFilters } | null>(null);
-  // Per-key result cache: revisiting a combination restores instantly while
-  // the query revalidates in the background.
   const [dataCache] = useState(() => new Map<string, DashboardData>());
   const [last, setLast] = useState<{ companyId: Id<"companies">; membershipId: string | null; data: DashboardData } | null>(null);
 
@@ -905,9 +901,6 @@ function useDashboardData({
   const viewFilters = filtersData ?? (cachedFilters?.companyId === companyId ? cachedFilters.filters : null);
   const cachedData = dataCache.get(cacheKey);
   const lastData = last?.companyId === companyId && last.membershipId === (membershipId ?? null) ? last.data : null;
-  // The requested selection is served from the live result or the cache for
-  // its key; the last successful result is only a placeholder for another
-  // selection while the new one loads.
   const requestedData = liveData ?? cachedData ?? null;
   const viewData = requestedData ?? lastData;
 
@@ -926,11 +919,6 @@ function useDashboardData({
   };
 }
 
-/**
- * The URL is the single source of truth for the dashboard selection, so a
- * same-page navigation (for example the sidebar's Dashboard link) updates the
- * report even when this component stays mounted.
- */
 function useDashboardState() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -948,12 +936,6 @@ function useDashboardState() {
   return { state, navigate };
 }
 
-/**
- * A period step reads the neighbouring period from the loaded report, so only
- * one step may be in flight. The buttons' disabled state updates after the
- * router transition commits, so a synchronous lock also ignores a click that
- * lands in that gap. The lock releases once the requested selection changes.
- */
 function usePeriodStep(
   navigate: (patch: Partial<DashboardSearchState>) => void,
   selection: Pick<DashboardSearchState, "unit" | "date">,
@@ -973,8 +955,6 @@ function usePeriodStep(
   );
 }
 
-// A selected period hands its most recent day to the new unit; an omitted
-// date stays omitted so the server keeps resolving the live current period.
 function unitChangeDate(data: DashboardData, date: string | null) {
   if (date === null) return null;
   return data.period.endDate < data.today ? data.period.endDate : data.today;

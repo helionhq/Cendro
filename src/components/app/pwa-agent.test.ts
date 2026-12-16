@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { isMobileUserAgent, PwaAgent } from "./pwa-agent";
 import { createMockElement } from "./test-dom";
 
-// Own window event registry so tests can fire browser events deterministically.
 const windowListeners = new Map<string, ((event: any) => void)[]>();
 (globalThis as any).addEventListener = (type: string, fn: (event: any) => void) => {
   if (!windowListeners.has(type)) windowListeners.set(type, []);
@@ -69,8 +68,6 @@ async function renderAgent() {
   return { container, root };
 }
 
-// React sets el.textContent for text-only elements instead of appending text
-// nodes, so read both the node's own textContent and its text-node children.
 function pageText(node: any): string {
   const own = typeof node.textContent === "string" ? node.textContent : node.nodeType === 3 ? (node.nodeValue ?? "") : "";
   const kids = (node.childNodes ?? []).map((child: any) => pageText(child)).join(" ");
@@ -93,8 +90,6 @@ describe("isMobileUserAgent", () => {
 
   test("accepts Android phones and tablets", () => {
     expect(isMobileUserAgent(ANDROID_UA, true)).toBe(true);
-    // Android tablets omit the "Mobile" token and can legitimately report
-    // mobile:false — the Android UA still marks them as mobile.
     const tabletUa = ANDROID_UA.replace(" Mobile", "");
     expect(isMobileUserAgent(tabletUa, false)).toBe(true);
     expect(isMobileUserAgent(tabletUa)).toBe(true);
@@ -184,13 +179,12 @@ describe("PwaAgent service worker", () => {
     const register = vi.fn().mockResolvedValue({ update });
     stubNavigator({ serviceWorker: { register, addEventListener: () => {}, removeEventListener: () => {} } });
     const { container, root } = await renderAgent();
-    await act(async () => {}); // let register() resolve so the interval is armed
+    await act(async () => {});
 
     expect(register).toHaveBeenCalledWith("/sw.js");
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(update).toHaveBeenCalledTimes(1);
 
-    // The update path never renders a card.
     expect(pageText(container)).not.toContain("Update available");
     expect(pageText(container)).not.toContain("Reload");
     await act(async () => root.unmount());

@@ -22,28 +22,24 @@ describe("backend permissions hardening", () => {
   test("requireCompanyAccess throws for unauthenticated, nonexistent, inactive, or cross-company users", async () => {
     const f = await createAuthzFixture();
 
-    // Unauthenticated
     await expect(
       f.t.run(async (ctx) => {
         await requireCompanyAccess(ctx, f.companyA);
       })
     ).rejects.toThrow("Please sign in.");
 
-    // User with no membership in company
     await expect(
       f.asUser("adminB").run(async (ctx) => {
         await requireCompanyAccess(ctx, f.companyA);
       })
     ).rejects.toThrow("You do not have access to this company.");
 
-    // Inactive user
     await expect(
       f.asUser("inactiveA").run(async (ctx) => {
         await requireCompanyAccess(ctx, f.companyA);
       })
     ).rejects.toThrow("You do not have access to this company.");
 
-    // Successful access
     const { companyId, role, hasJdCreate } = await f.asUser("adminA").run(async (ctx) => {
       const auth = await requireCompanyAccess(ctx, f.companyA);
       return {
@@ -100,7 +96,6 @@ describe("backend permissions hardening", () => {
   test("Employee can update own assigned task but cannot delete it", async () => {
     const f = await createAuthzFixture();
 
-    // Employee updating assigned task -> allowed
     await expect(
       f.asUser("employeeA1").run(async (ctx) => {
         const auth = await requireCompanyAccess(ctx, f.companyA);
@@ -108,7 +103,6 @@ describe("backend permissions hardening", () => {
       })
     ).resolves.toBeNull();
 
-    // Employee deleting assigned task -> rejected with forbidden error!
     await expect(
       f.asUser("employeeA1").run(async (ctx) => {
         const auth = await requireCompanyAccess(ctx, f.companyA);
@@ -227,7 +221,6 @@ describe("backend permissions hardening", () => {
   test("Manager can update and delete task within managed scope, but not outside managed scope", async () => {
     const f = await createAuthzFixture();
 
-    // employee1M is in manager's managed scope -> update & delete allowed
     await expect(
       f.asUser("managerA").run(async (ctx) => {
         const auth = await requireCompanyAccess(ctx, f.companyA);
@@ -236,7 +229,6 @@ describe("backend permissions hardening", () => {
       })
     ).resolves.toBeNull();
 
-    // employee2M is NOT in manager's managed scope -> rejected!
     await expect(
       f.asUser("managerA").run(async (ctx) => {
         const auth = await requireCompanyAccess(ctx, f.companyA);
@@ -255,28 +247,24 @@ describe("backend permissions hardening", () => {
   test("task view policy respects scope and cross-company boundary", async () => {
     const f = await createAuthzFixture();
 
-    // Task in Company A assigned to employee 1
     const taskA1 = {
       companyId: f.companyA,
       assigneeMembershipIds: [f.employee1M],
       createdByMembershipId: f.adminM,
     };
 
-    // Visible to employee1
     const visibleToEmp1 = await f.asUser("employeeA1").run(async (ctx) => {
       const auth = await requireCompanyAccess(ctx, f.companyA);
       return await canViewTask(ctx, f.companyA, auth.membership, taskA1, "jd", auth.capabilities);
     });
     expect(visibleToEmp1).toBe(true);
 
-    // Invisible to employee2 (not assigned, not created)
     const visibleToEmp2 = await f.asUser("employeeA2").run(async (ctx) => {
       const auth = await requireCompanyAccess(ctx, f.companyA);
       return await canViewTask(ctx, f.companyA, auth.membership, taskA1, "jd", auth.capabilities);
     });
     expect(visibleToEmp2).toBe(false);
 
-    // Cross-company task is always invisible
     const taskB = {
       companyId: f.companyB,
       assigneeMembershipIds: [f.employeeBM],
@@ -292,7 +280,6 @@ describe("backend permissions hardening", () => {
   test("assertRoleManagerRemains prevents removing the last role manager", async () => {
     const f = await createAuthzFixture();
 
-    // Reassigning the sole role admin in company A throws!
     await expect(
       f.t.run(async (ctx) => {
         await assertRoleManagerRemains(ctx, f.companyA, {
@@ -301,7 +288,6 @@ describe("backend permissions hardening", () => {
       })
     ).rejects.toThrow("At least one active member must be able to manage roles.");
 
-    // Removing manage_roles from the Admin role also throws.
     await expect(
       f.t.run(async (ctx) => {
         await assertRoleManagerRemains(ctx, f.companyA, {
@@ -314,7 +300,6 @@ describe("backend permissions hardening", () => {
   test("assertPlatformAdmin uses Clerk user IDs and fails closed on email", () => {
     process.env.PLATFORM_ADMIN_CLERK_USER_IDS = "user_clerk_123,user_clerk_456";
 
-    // Matching subject -> allowed
     expect(() =>
       assertPlatformAdmin({
         tokenIdentifier: "clerk|user_clerk_123",
@@ -324,7 +309,6 @@ describe("backend permissions hardening", () => {
       } as any)
     ).not.toThrow();
 
-    // Non-matching subject even with matching email -> rejected!
     expect(() =>
       assertPlatformAdmin({
         tokenIdentifier: "clerk|user_imposter",

@@ -25,9 +25,18 @@ export function syncToggleScrollState(node: HTMLElement | null) {
   }
 }
 
+function preferredScrollBehavior(behavior: ScrollBehavior): ScrollBehavior {
+  if (behavior !== "smooth") return behavior;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return "instant";
+  }
+  return behavior;
+}
+
 export function scrollActivePillIntoView(rail: HTMLElement | null, behavior: ScrollBehavior = "smooth") {
   const pill = rail?.querySelector<HTMLElement>('[data-active="true"]');
   if (!rail || !pill) return;
+  const resolvedBehavior = preferredScrollBehavior(behavior);
   const railRect = rail.getBoundingClientRect();
   const pillRect = pill.getBoundingClientRect();
   const edgePadding = 36;
@@ -36,7 +45,7 @@ export function scrollActivePillIntoView(rail: HTMLElement | null, behavior: Scr
     const diff = railRect.left + edgePadding - pillRect.left;
     const target = Math.max(0, rail.scrollLeft - diff);
     if (typeof rail.scrollTo === "function") {
-      rail.scrollTo({ left: target, behavior });
+      rail.scrollTo({ left: target, behavior: resolvedBehavior });
     } else {
       rail.scrollLeft = target;
     }
@@ -45,7 +54,7 @@ export function scrollActivePillIntoView(rail: HTMLElement | null, behavior: Scr
     const maxScroll = rail.scrollWidth - rail.clientWidth;
     const target = Math.min(maxScroll, rail.scrollLeft + diff);
     if (typeof rail.scrollTo === "function") {
-      rail.scrollTo({ left: target, behavior });
+      rail.scrollTo({ left: target, behavior: resolvedBehavior });
     } else {
       rail.scrollLeft = target;
     }
@@ -57,7 +66,7 @@ export function scrollRail(rail: HTMLElement | null, direction: "left" | "right"
   const step = Math.max(160, Math.min(240, Math.round(rail.clientWidth * 0.6)));
   const delta = direction === "left" ? -step : step;
   if (typeof rail.scrollBy === "function") {
-    rail.scrollBy({ left: delta, behavior: "smooth" });
+    rail.scrollBy({ left: delta, behavior: preferredScrollBehavior("smooth") });
   } else {
     rail.scrollLeft += delta;
   }
@@ -96,7 +105,6 @@ export function useTaskRailAutoScroll({
     [railRef]
   );
 
-  // Observers for layout and child updates
   useEffect(() => {
     const node = railRef.current;
     if (!node) return;
@@ -129,7 +137,6 @@ export function useTaskRailAutoScroll({
     };
   }, [syncState, railRef]);
 
-  // Initial mount / company change
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false;
@@ -140,7 +147,6 @@ export function useTaskRailAutoScroll({
     syncState();
   }, [activeCompanyId, scrollActive, syncState]);
 
-  // View state change (user clicks a view tab) -> always smooth scroll into view
   useEffect(() => {
     if (!isInitialMount.current) {
       scrollActive("smooth");
@@ -148,7 +154,6 @@ export function useTaskRailAutoScroll({
     }
   }, [effectiveTaskView, canUseAllTasks, scrollActive, syncState]);
 
-  // Wheel listener
   useEffect(() => {
     const node = railRef.current;
     if (!node) return;

@@ -39,11 +39,6 @@ const frequencySchema = z.enum(frequencies);
 const prioritySchema = z.enum(priorities);
 const statusSchema = z.enum(taskStatuses);
 
-/**
- * Clean, JSON-safe row representation for Cendro task workbook import.
- * Missing scalar values are represented by null so the same object can cross
- * the browser/Convex boundaries without relying on undefined semantics.
- */
 export const taskImportDraftSchema = z.object({
   rowKey: z.string().trim().min(1).max(200),
   sourceSheet: z.string().trim().min(1).max(200),
@@ -63,7 +58,6 @@ export const taskImportDraftSchema = z.object({
   assigneeEmails: z.array(z.string().max(320)).max(50),
   status: statusSchema.nullable(),
   isActive: z.boolean().nullable(),
-  // Optional on the wire so older clients still validate during a rolling deploy.
   evidenceRequired: z.boolean().nullable().optional(),
   confirmationRequired: z.boolean().nullable().optional(),
   confirmerEmail: z.string().max(320).nullable().optional(),

@@ -8,8 +8,6 @@ import { localDateField } from "./taskCycles";
 import { dashboardTaskLimit } from "./analytics";
 
 const modules = import.meta.glob("./**/*.ts");
-// Pinned so the dashboard period and seeded createdAt values never straddle a
-// day boundary while the suite runs.
 const pinnedNow = Date.UTC(2026, 8, 16, 12);
 beforeEach(() => {
   vi.useFakeTimers();
@@ -55,7 +53,6 @@ describe("WP-07: Query budgets and silent incompleteness prevention", () => {
     const { t, companyId, addOneMore } = await seedOneTimeTasks(dashboardTaskLimit);
     const admin = t.withIdentity(identity("admin"));
 
-    // Exactly at the cap is still a complete report.
     const complete = await admin.query(api.analytics.dashboard, { companyId, now: Date.now(), period: yearPeriod() });
     expect(complete.isTruncated).toBe(false);
     expect(complete.tasks.assigned).toBe(dashboardTaskLimit);
@@ -68,7 +65,6 @@ describe("WP-07: Query budgets and silent incompleteness prevention", () => {
   test("501 tasks detect overflow via limit + 1 and mark metrics as truncated/incomplete", { timeout: 15_000 }, async () => {
     const { t, companyId } = await seedOneTimeTasks(501);
 
-    // aiSummary query MUST report incomplete/truncated state
     const aiSum = await t.withIdentity(identity("admin")).query(api.analytics.aiSummary, { companyId });
     expect(aiSum.isTruncated).toBe(true);
     expect(aiSum.isComplete).toBe(false);
@@ -87,13 +83,11 @@ describe("WP-07: Query budgets and silent incompleteness prevention", () => {
       const adminUser = await ctx.db.insert("appUsers", { clerkSubject: "clerk|admin", email: "admin@example.com", firstName: "Admin", createdAt: now, updatedAt: now });
       await ctx.db.insert("companyMemberships", { companyId, userId: adminUser, role: "Admin", active: true, createdAt: now, updatedAt: now });
 
-      // An inactive member inside the first 500 must not hide the overflow flag.
       for (let i = 1; i <= 500; i++) {
         const u = await ctx.db.insert("appUsers", { clerkSubject: `clerk|user${i}`, email: `user${i}@example.com`, firstName: `User${i}`, createdAt: now, updatedAt: now });
         await ctx.db.insert("companyMemberships", { companyId, userId: u, role: "Employee", active: i !== 499, createdAt: now, updatedAt: now });
       }
 
-      // Member 501: special unique name
       const targetUser = await ctx.db.insert("appUsers", {
         clerkSubject: "clerk|target501",
         email: "zoebeyond@example.com",
@@ -114,7 +108,6 @@ describe("WP-07: Query budgets and silent incompleteness prevention", () => {
     expect(initial.users).toHaveLength(499);
     expect(initial.isTruncated).toBe(true);
 
-    // Admin searches for "Zoe" in assignableUsers.
     const results = await t.withIdentity(identity("admin")).query(api.tasks.assignableUsers, {
       companyId,
       kind: "one_time",
