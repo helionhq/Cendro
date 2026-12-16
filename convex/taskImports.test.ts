@@ -719,6 +719,21 @@ describe("task import backend", () => {
     expect(updatedOt.task.description).toBe("Updated OT description via import");
   });
 
+  test("imports preserve a custom cycle end until the frequency changes", async () => {
+    const { t, companyId, adminMembershipId } = await seed();
+    const admin = t.withIdentity(identity("admin"));
+    const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Payroll", recurrence: "monthly", cycleEndMonthDay: 1225, assigneeMembershipIds: [adminMembershipId] });
+    for (const recurrence of ["monthly", "quarterly"] as const) {
+      const { task } = await admin.query(api.tasks.getJd, { companyId, taskId });
+      await commitImport(admin, {
+        companyId, kind: "jd", importKey: "payroll-" + recurrence,
+        rows: [{ include: true, expectedUpdatedAt: task.updatedAt, selectedAssigneeMembershipIds: null, draft: draft({ reference: task.reference, recurrence, presentFields: ["reference", "recurrence"], rawAssigneeText: "", assigneeEmails: [] }) }],
+      });
+      const updated = await admin.query(api.tasks.getJd, { companyId, taskId });
+      expect(updated.task.cycleEndMonthDay).toBe(recurrence === "monthly" ? 1225 : undefined);
+    }
+  });
+
   test("a recurrence-changing import retires a coincident completion without deleting history", async () => {
     const { t, companyId, adminMembershipId } = await seed();
     const admin = t.withIdentity(identity("admin"));

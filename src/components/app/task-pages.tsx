@@ -76,7 +76,9 @@ import { startInteraction } from "@/lib/perf";
 import { getDetailPreview, seedDetailPreview } from "@/lib/detail-preview";
 import { prependToListFirstPage, removeFromListPages, updateInDetailQueries, updateInListPages } from "@/lib/convex-optimistic";
 import { cn, formatDate, initials } from "@/lib/utils";
-import { cycleDatesContaining, cycleEndDay, cycleEndMonth, cycleEndMonthGroups, DEFAULT_CYCLE_END, hasCycleEnd, LAST_DAY_OF_MONTH, MAX_FIXED_CYCLE_END_DAY, normalizeCycleEnd, type CalendarDate, type CycleEndRecurrence } from "@/lib/jd-cycle-end";
+import { useMinuteNow } from "@/lib/use-minute-now";
+import { timeZoneOrDefault } from "../../../convex/taskCycles";
+import { cycleEndDay, cycleEndMonth, cycleEndMonthGroups, DEFAULT_CYCLE_END, hasCycleEnd, LAST_DAY_OF_MONTH, lastFixedDay, normalizeCycleEnd, type CycleEndRecurrence } from "@/lib/jd-cycle-end";
 
 const loadWorkbook = () => import("@/lib/task-import/workbook");
 
@@ -95,8 +97,8 @@ type TaskFormValues = {
   notes: string;
   assigneeMembershipIds: string[];
   recurrence: Frequency;
-  /** month * 100 + day; null keeps the calendar default. */
   cycleEndMonthDay: number | null;
+  scheduleVersion?: number;
   priority: Priority;
   dueDate: string;
   quantity: string;
@@ -141,6 +143,7 @@ type AwaitingConfirmationRow = {
   submittedAt: number;
   cycleStart: number | null;
   cycleEnd: number | null;
+  previousSchedule: boolean;
 };
 
 type TaskRow = TaskListOrderingRow & {
@@ -226,6 +229,7 @@ function formFromTask(kind: Kind, task: any): TaskFormValues {
     assigneeMembershipIds: task.assigneeMembershipIds ?? [],
     recurrence: task.recurrence ?? "daily",
     cycleEndMonthDay: task.cycleEndMonthDay ?? null,
+    scheduleVersion: task.scheduleVersion,
     priority: task.priority ?? "medium",
     dueDate: kind === "one" && task.dueDate ? toDateField(task.dueDate, dateHasExplicitTime(task.dueDate)) : "",
     quantity: task.quantity != null ? String(task.quantity) : "",
@@ -312,7 +316,7 @@ function ordinalDay(day: number) {
 }
 const cycleEndDayOptions = [
   { value: String(LAST_DAY_OF_MONTH), label: "Last day" },
-  ...Array.from({ length: MAX_FIXED_CYCLE_END_DAY }, (_, index) => ({ value: String(index + 1), label: ordinalDay(index + 1) })),
+  ...Array.from({ length: LAST_DAY_OF_MONTH - 1 }, (_, index) => ({ value: String(index + 1), label: ordinalDay(index + 1) })),
 ];
 function cycleEndMonthOptions(recurrence: CycleEndRecurrence) {
   return cycleEndMonthGroups(recurrence).map((group) => ({
@@ -320,9 +324,20 @@ function cycleEndMonthOptions(recurrence: CycleEndRecurrence) {
     label: group.months.length === 1 ? longMonthNames[group.month - 1] : group.months.map((month) => shortMonthNames[month - 1]).join(group.months.length === 2 ? " & " : ", "),
   }));
 }
-function calendarDateLabel(date: CalendarDate) {
-  return formatDateOnly(new Date(date.year, date.month - 1, date.day), "short");
+function cycleEndLabel(recurrence: CycleEndRecurrence, value?: number) {
+  const monthDay = value ?? DEFAULT_CYCLE_END;
+  const day = cycleEndDay(monthDay);
+  const label = day === LAST_DAY_OF_MONTH ? "Last day" : ordinalDay(day);
+  const month = cycleEndMonth(monthDay);
+  if (recurrence === "monthly") return `${label} of each month`;
+  const months = cycleEndMonthOptions(recurrence).find((option) => option.value === String(month));
+  return `${label} of ${months?.label}`;
 }
+
+function cycleDateFormat(zone?: string) {
+  return new Intl.DateTimeFormat("en-US", { timeZone: timeZoneOrDefault(zone), month: "short", day: "numeric", year: "numeric" });
+}
+
 function priorityLabel(value?: Priority) { return value ? value[0].toUpperCase() + value.slice(1) : "—"; }
 function statusText(task: any) { return typeof task.state === "string" ? task.state : task.state?.status ?? "Pending"; }
 function rawStatus(task: any): ManualStatus | "overdue" | "paused" | "awaiting_confirmation" { return task.state?.rawStatus ?? (statusText(task) === "Completed" ? "completed" : statusText(task) === "In Progress" ? "in_progress" : statusText(task) === "Awaiting confirmation" ? "awaiting_confirmation" : statusText(task) === "Overdue" ? "overdue" : statusText(task) === "Pending" ? "due" : "due"); }
@@ -934,7 +949,7 @@ const TaskTableRow = memo(function TaskTableRow({
         showFrequencyColumn && (
           <td className="whitespace-nowrap text-[var(--ink-secondary)]">
             {rowCanEdit ? (
-              <InlineSelectCell value={task.recurrence as Frequency} options={frequencies} ariaLabel="Change frequency" pending={pending("frequency")} onSave={(recurrence) => onSaveInline(task, { recurrence }, "frequency")} />
+              <InlineSelectCell value={task.recurrence as Frequency} options={frequencies} ariaLabel="Change frequency" hint={task.cycleEndMonthDay != null ? "Changing frequency resets the cycle end and status." : undefined} pending={pending("frequency")} onSave={(recurrence) => onSaveInline(task, { recurrence }, "frequency")} />
             ) : frequencyLabel(task.recurrence)}
           </td>
         )
@@ -1011,6 +1026,8 @@ function AwaitingConfirmationTable({
   onCancelSendBack: () => void;
   onSendBack: (row: AwaitingConfirmationRow) => void;
 }) {
+  const { active } = useCompany();
+  const dates = cycleDateFormat(active?.company.timeZone);
   const rows = result?.rows ?? [];
   const columns = kind === "jd" ? 7 : 6;
   const openRow = (row: AwaitingConfirmationRow, event: React.MouseEvent | React.KeyboardEvent) => {
@@ -1081,7 +1098,10 @@ function AwaitingConfirmationTable({
                     </span>
                   </td>
                   <td className="whitespace-nowrap text-[var(--ink-secondary)]">{formatDate(row.submittedAt)}</td>
-                  {kind === "jd" && <td className="whitespace-nowrap text-[var(--ink-secondary)]">{row.cycleEnd != null ? formatDate(row.cycleEnd) : "—"}</td>}
+                  {kind === "jd" && <td className="whitespace-nowrap text-[var(--ink-secondary)]">
+                    {row.cycleEnd != null ? dates.format(row.cycleEnd - 1) : "—"}
+                    {row.previousSchedule && <span className="block text-[11px] text-[var(--ink-muted)]">Previous schedule</span>}
+                  </td>}
                   <td data-interactive="true" onClick={(event) => event.stopPropagation()}>
                     {sendBackId === row._id ? (
                       <span className="inline-flex items-center gap-2">
@@ -1108,12 +1128,12 @@ function AwaitingConfirmationTable({
   );
 }
 
-function SelectPicker<T extends string>({ ariaLabel, value, options, onChange, placeholder = "Select", required = false, menuClassName, disabled = false }: { ariaLabel: string; required?: boolean; value: T; options: { value: T; label: string; helper?: string }[]; onChange: (value: T) => void; placeholder?: string; menuClassName?: string; disabled?: boolean }) {
+function SelectPicker<T extends string>({ ariaLabel, value, options, onChange, placeholder = "Select", required = false, menuClassName }: { ariaLabel: string; required?: boolean; value: T; options: { value: T; label: string; helper?: string }[]; onChange: (value: T) => void; placeholder?: string; menuClassName?: string }) {
   const selectedOption = options.find((option) => option.value === value);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <button type="button" aria-label={`${ariaLabel}${required ? " (required)" : ""}: ${selectedOption?.label ?? placeholder}`} className="task-inline-control" data-interactive="true" disabled={disabled} onClick={(event) => event.stopPropagation()}>
+        <button type="button" aria-label={`${ariaLabel}${required ? " (required)" : ""}: ${selectedOption?.label ?? placeholder}`} className="task-inline-control" data-interactive="true" onClick={(event) => event.stopPropagation()}>
           <span className={cn("truncate", !selectedOption && "text-[var(--ink-faint)]")}>{selectedOption?.label ?? placeholder}</span>
           <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ink-faint)]" />
         </button>
@@ -1135,33 +1155,48 @@ function SelectPicker<T extends string>({ ariaLabel, value, options, onChange, p
   );
 }
 
-/**
- * When a month-based JD task's cycles end. Months are offered per grid (a
- * quarterly task picks "Mar, Jun, Sep, Dec"), and the line below shows the
- * cycle the choice puts today in. Without `onChange` it only describes.
- */
-function CycleEndPicker({ recurrence, value, onChange, disabled = false }: { recurrence: CycleEndRecurrence; value: number | null | undefined; onChange?: (value: number) => void; disabled?: boolean }) {
-  const monthDay = normalizeCycleEnd(recurrence, value ?? undefined) ?? DEFAULT_CYCLE_END;
+function CycleDates({ start, end, dueAt }: { start: number; end: number; dueAt: number }) {
+  const { active } = useCompany();
+  const dates = cycleDateFormat(active?.company.timeZone);
+  return (
+    <p className="text-[12px] leading-5 text-[var(--ink-muted)]">
+      Current cycle · {dates.formatRange(start, end - 1)}
+      {dueAt > end && <span className="block">Due {dates.format(dueAt - 1)} on the next working day</span>}
+    </p>
+  );
+}
+
+function CycleEndPicker({ recurrence, value, onChange }: { recurrence: CycleEndRecurrence; value: number | null; onChange: (value: number | null) => void }) {
+  const { activeCompanyId } = useCompany();
+  const now = useMinuteNow();
+  const cycle = useQuery(api.tasks.previewJdCycle, activeCompanyId ? { companyId: activeCompanyId, recurrence, cycleEndMonthDay: value, now } : "skip");
+  const monthDay = value ?? DEFAULT_CYCLE_END;
   const month = cycleEndMonth(monthDay);
   const day = cycleEndDay(monthDay);
-  const now = new Date();
-  const cycle = cycleDatesContaining(recurrence, monthDay, { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() });
-  const scrollingMenu = "max-h-[min(320px,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto";
-  const dayLabel = cycleEndDayOptions.find((option) => option.value === String(day))?.label;
-  const monthLabel = recurrence === "monthly" ? "each month" : cycleEndMonthOptions(recurrence).find((option) => option.value === String(month))?.label;
+  const maxDay = lastFixedDay(recurrence, month);
+  const includesFebruary = cycleEndMonthGroups(recurrence).some((group) => group.month === month && group.months.includes(2));
+  const scrollingMenu = "max-h-[min(320px,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto overscroll-contain";
+  function choose(next: number) {
+    onChange(normalizeCycleEnd(recurrence, next) ?? null);
+  }
   return (
-    <div className="min-w-0">
-      {!onChange ? <span>{dayLabel} of {monthLabel}</span> : <div className="flex min-w-0 items-center gap-1">
+    <div className="min-w-0 @container">
+      <div className="flex flex-col gap-1 @[280px]:flex-row">
         {recurrence !== "monthly" && (
           <div className="min-w-0 flex-1">
-            <SelectPicker ariaLabel="Cycle end month" value={String(month)} options={cycleEndMonthOptions(recurrence)} onChange={(next) => onChange(Number(next) * 100 + day)} menuClassName={scrollingMenu} disabled={disabled} />
+            <SelectPicker ariaLabel="Cycle end month" value={String(month)} options={cycleEndMonthOptions(recurrence)} onChange={(next) => choose(Number(next) * 100 + day)} menuClassName={scrollingMenu} />
           </div>
         )}
-        <div className={recurrence === "monthly" ? "min-w-0 flex-1" : "w-32 shrink-0"}>
-          <SelectPicker ariaLabel="Cycle end day" value={String(day)} options={cycleEndDayOptions} onChange={(next) => onChange(month * 100 + Number(next))} menuClassName={scrollingMenu} disabled={disabled} />
+        <div className={recurrence === "monthly" ? "min-w-0 flex-1" : "shrink-0 @[280px]:w-28"}>
+          <SelectPicker ariaLabel="Cycle end day" value={String(day)} options={cycleEndDayOptions.slice(0, maxDay + 1)} onChange={(next) => choose(month * 100 + Number(next))} menuClassName={scrollingMenu} />
         </div>
-      </div>}
-      <p className={cn("text-[12px] text-[var(--ink-muted)]", onChange && "px-2")}>Current cycle: {calendarDateLabel(cycle.start)} – {calendarDateLabel(cycle.end)}</p>
+      </div>
+      <div aria-live="polite" className="min-h-5 px-2.5">
+        {cycle && <CycleDates {...cycle} />}
+        {includesFebruary && day > 28 && day < LAST_DAY_OF_MONTH && (
+          <p className="text-[12px] text-[var(--ink-muted)]">In shorter months, the cycle ends on the last day.</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -1525,12 +1560,13 @@ function InlineTextCell({ value, placeholder = "—", ariaLabel, onSave, require
   );
 }
 
-function InlineSelectCell<T extends string>({ value, options, ariaLabel, onSave, pending = false, renderValue }: { value: T; options: { value: T; label: string }[]; ariaLabel: string; onSave: (value: T) => Promise<boolean>; pending?: boolean; renderValue?: (option: { value: T; label: string } | undefined) => React.ReactNode }) {
+function InlineSelectCell<T extends string>({ value, options, ariaLabel, onSave, pending = false, renderValue, hint }: { hint?: string; value: T; options: { value: T; label: string }[]; ariaLabel: string; onSave: (value: T) => Promise<boolean>; pending?: boolean; renderValue?: (option: { value: T; label: string } | undefined) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const selected = options.find((option) => option.value === value);
   const header = <span className="min-w-0 flex-1 truncate">{renderValue ? renderValue(selected) : selected?.label ?? "—"}</span>;
   return (
     <TaskCellPopover open={open} onOpenChange={setOpen} disabled={pending} pending={pending} ariaLabel={ariaLabel} header={header}>
+      {hint && <p className="whitespace-normal px-2 py-1 text-[12px] text-[var(--ink-muted)]">{hint}</p>}
       {options.map((option) => (
         <button key={option.value} type="button" onClick={() => { setOpen(false); if (option.value !== value) void onSave(option.value); }} className="task-cell-popover-item">
           <span className="min-w-0 flex-1 truncate">{option.label}</span>
@@ -1734,6 +1770,7 @@ function applyTaskFieldPatch(row: any, fields: Record<string, unknown>, assignab
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) next[key] = value;
   }
+  if (fields.recurrence !== undefined && fields.recurrence !== row.recurrence) delete next.cycleEndMonthDay;
   if (fields.assigneeMembershipIds !== undefined) {
     const ids = (fields.assigneeMembershipIds ?? []) as string[];
     const existing = (row.assignees ?? []) as any[];
@@ -1757,7 +1794,7 @@ function isPendingTask(task: { _id: string }) {
   return String(task._id).startsWith("pending:");
 }
 
-function pendingTaskRow(args: { title: string; description?: string; notes?: string; time?: string; quantity?: number | null; recurrence?: string; priority?: string; dueDate?: number | null; evidenceRequired?: boolean; assigneeMembershipIds?: string[] }, assignable: any[]) {
+function pendingTaskRow(args: { title: string; description?: string; notes?: string; time?: string; quantity?: number | null; recurrence?: string; cycleEndMonthDay?: number | null; priority?: string; dueDate?: number | null; evidenceRequired?: boolean; assigneeMembershipIds?: string[] }, assignable: any[]) {
   const now = Date.now();
   const assigneeMembershipIds = (args.assigneeMembershipIds ?? []) as string[];
   return {
@@ -1769,6 +1806,7 @@ function pendingTaskRow(args: { title: string; description?: string; notes?: str
     time: args.time,
     quantity: args.quantity ?? null,
     recurrence: args.recurrence,
+    cycleEndMonthDay: args.cycleEndMonthDay,
     priority: args.priority,
     dueDate: args.dueDate ?? null,
     evidenceRequired: args.evidenceRequired === true,
@@ -1796,9 +1834,7 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
   const addAttachment = useMutation(api.tasks.addAttachment);
   const deleteOrphanedUpload = useMutation(api.tasks.deleteOrphanedUpload);
   const [values, setValues] = useState<TaskFormValues>(() => task ? formFromTask(kind, task) : emptyForm(kind));
-  // The task as the dialog last opened on it. A dialog that stays mounted
-  // reloads the latest task each time it opens, and the schedule only counts
-  // as edited when it differs from this snapshot.
+  // Keep edits relative to the schedule the user saw when the dialog opened.
   const [opening, setOpening] = useState<TaskFormValues | null>(null);
   if (open && opening === null) {
     const fresh = task ? formFromTask(kind, task) : emptyForm(kind);
@@ -1877,6 +1913,8 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
     }));
   }
 
+  const scheduleChanged = opening !== null && (values.recurrence !== opening.recurrence || values.cycleEndMonthDay !== opening.cycleEndMonthDay);
+
   async function submit() {
     if (!activeCompanyId || saving) return;
     if (!values.title.trim()) { setError("Task title is required."); return; }
@@ -1890,16 +1928,9 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
       const confirmerMembershipId = values.confirmationRequired ? confirmerId as Id<"companyMemberships"> : null;
       const common = { companyId: activeCompanyId, title: values.title.trim(), description: values.description, notes: values.notes, time: values.time, quantity: quantityFromInput(values.quantity), evidenceRequired: values.evidenceRequired, confirmerMembershipId, assigneeMembershipIds: values.assigneeMembershipIds as Id<"companyMemberships">[] };
       if (kind === "jd") {
-        // An edit that leaves the schedule alone omits the cycle end, so a
-        // dialog opened earlier never undoes someone else's newer choice.
-        // An edit that leaves the schedule alone sends the task's latest one,
-        // so a change saved elsewhere while the dialog was open survives.
-        const scheduleTouched = mode === "create" || values.recurrence !== opening?.recurrence || values.cycleEndMonthDay !== opening?.cycleEndMonthDay;
-        const schedule = scheduleTouched
-          ? { recurrence: values.recurrence, cycleEndMonthDay: hasCycleEnd(values.recurrence) ? values.cycleEndMonthDay : null }
-          : { recurrence: task.recurrence as Frequency };
+        const schedule = { recurrence: values.recurrence, cycleEndMonthDay: values.cycleEndMonthDay };
         if (mode === "create") taskId = await createJd({ ...common, ...schedule });
-        else await updateJd({ ...common, taskId: task._id, ...schedule });
+        else await updateJd({ ...common, taskId: task._id, ...(scheduleChanged ? { ...schedule, expectedScheduleVersion: opening?.scheduleVersion ?? 0 } : {}) });
       } else {
         const payload = { ...common, dueDate: fromDateInput(values.dueDate), priority: values.priority };
         if (mode === "create") taskId = await createOne(payload);
@@ -1950,13 +1981,19 @@ function TaskDialog({ kind, mode, open, onOpenChange, task, assignable, assignab
                   <>
                     <div className="grid grid-cols-[120px_1fr] items-center gap-3 py-2">
                       <span className="text-[13px] text-[var(--ink-muted)]">Frequency{mode === "create" && <RequiredIndicator />}</span>
-                      <div className="min-w-0"><SelectPicker ariaLabel="Frequency" required={mode === "create"} value={values.recurrence} options={frequencies} onChange={(recurrence) => patch({ recurrence })} /></div>
+                      <div className="min-w-0"><SelectPicker ariaLabel="Frequency" required={mode === "create"} value={values.recurrence} options={frequencies} onChange={(recurrence) => { if (recurrence !== values.recurrence) patch({ recurrence, cycleEndMonthDay: recurrence === opening?.recurrence ? opening.cycleEndMonthDay : null }); }} /></div>
                     </div>
                     {hasCycleEnd(values.recurrence) && (
-                      <div className="grid grid-cols-[120px_1fr] items-start gap-3 py-2">
+                      <div className="grid grid-cols-[120px_minmax(0,1fr)] items-start gap-3 py-2 max-[480px]:grid-cols-1 max-[480px]:gap-0">
                         <span className="pt-2 text-[13px] text-[var(--ink-muted)]">Cycle ends</span>
                         <CycleEndPicker recurrence={values.recurrence} value={values.cycleEndMonthDay} onChange={(cycleEndMonthDay) => patch({ cycleEndMonthDay })} />
                       </div>
+                    )}
+                    {mode === "edit" && scheduleChanged && (
+                      <p role="status" className="flex items-start gap-2 py-2 text-[12px] text-[var(--ink-secondary)]">
+                        <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        Saving starts a new cycle and resets the status to Pending.
+                      </p>
                     )}
                   </>
                 ) : (
@@ -3493,7 +3530,6 @@ function TaskDetailContent({ kind, id }: { kind: Kind; id: string }) {
           time: patch.time,
           quantity: patch.quantity !== undefined ? quantityFromInput(patch.quantity) ?? null : undefined,
           recurrence: patch.recurrence,
-          cycleEndMonthDay: patch.cycleEndMonthDay,
           assigneeMembershipIds: patch.assigneeMembershipIds as Id<"companyMemberships">[] | undefined,
         });
       } else {
@@ -3651,14 +3687,21 @@ function TaskDetailContent({ kind, id }: { kind: Kind; id: string }) {
             <>
               <PropertyRow icon={<FrequencyIcon className="h-3.5 w-3.5" />} label="Frequency">
                 {canEdit ? (
-                  <InlineSelectCell value={task.recurrence as Frequency} options={frequencies} ariaLabel="Change frequency" pending={fieldPending("frequency")} onSave={(recurrence) => saveTaskField({ recurrence }, "frequency")} />
+                  <InlineSelectCell value={task.recurrence as Frequency} options={frequencies} ariaLabel="Change frequency" hint={task.cycleEndMonthDay != null ? "Changing frequency resets the cycle end and status." : undefined} pending={fieldPending("frequency")} onSave={(recurrence) => saveTaskField({ recurrence }, "frequency")} />
                 ) : (
                   <span className="inline-flex items-center gap-1.5">{frequencyLabel(task.recurrence)}</span>
                 )}
               </PropertyRow>
               {hasCycleEnd(task.recurrence) && (
                 <PropertyRow icon={<CalendarClock className="h-3.5 w-3.5" />} label="Cycle ends">
-                  <CycleEndPicker recurrence={task.recurrence} value={task.cycleEndMonthDay} disabled={pendingTaskField !== null} onChange={canEdit ? (cycleEndMonthDay) => { void saveTaskField({ cycleEndMonthDay }, "cycle end"); } : undefined} />
+                  {canEdit ? (
+                    <button type="button" className="inline-flex items-center gap-1.5 text-left hover:underline" onClick={() => setEditOpen(true)}>
+                      {cycleEndLabel(task.recurrence, task.cycleEndMonthDay)} <Pencil className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                    </button>
+                  ) : cycleEndLabel(task.recurrence, task.cycleEndMonthDay)}
+                  {task.state?.currentCycleStart != null && task.state.currentCycleEnd != null && (
+                    <CycleDates start={task.state.currentCycleStart} end={task.state.currentCycleEnd} dueAt={task.state.dueAt} />
+                  )}
                 </PropertyRow>
               )}
             </>

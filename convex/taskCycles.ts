@@ -12,8 +12,15 @@ export function jdSchedule(grid: JdGrid): JdSchedule {
   return typeof grid === "string" ? { recurrence: grid } : grid;
 }
 
-export function sameJdGrid(a: { recurrence: JdRecurrence | null; cycleEndMonthDay?: number }, b: JdSchedule) {
+export function sameJdGrid(a: JdSchedule, b: JdSchedule) {
   return a.recurrence === b.recurrence && a.cycleEndMonthDay === b.cycleEndMonthDay;
+}
+
+// Existing requests predate schedule versions and still need the recurrence check.
+type JdScheduleVersion = { recurrence: JdRecurrence | null; scheduleVersion?: number };
+
+export function matchesJdSchedule(request: JdScheduleVersion, task: JdScheduleVersion) {
+  return request.recurrence === task.recurrence && request.scheduleVersion === task.scheduleVersion;
 }
 
 export const defaultTimeZone = "Etc/GMT-5";

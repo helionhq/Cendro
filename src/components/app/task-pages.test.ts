@@ -77,6 +77,7 @@ vi.mock("convex/react", () => {
     useConvex: () => ({}),
     useQuery: (ref: Parameters<typeof getFunctionName>[0]) => {
       switch (getFunctionName(ref)) {
+        case "tasks:previewJdCycle": return { start: Date.UTC(2026, 6, 1), end: Date.UTC(2027, 6, 1), dueAt: Date.UTC(2027, 6, 1) };
         case "tasks:getOneTime": return state.detail;
         case "tasks:getJd": return state.detail;
         case "tasks:getCustomView": return state.view;
@@ -996,6 +997,29 @@ test("the task dialog requires a confirmer and sends the selection", async () =>
   await act(async () => state.selects.get("Casey")!());
   await act(async () => { reactProps(form).onSubmit({ preventDefault: () => {} }); await Promise.resolve(); });
   expect(state.createWrites[0]).toMatchObject({ title: "Ship report", confirmerMembershipId: "confirmer" });
+});
+
+test("a yearly closing date is saved with the task and clears when switching to weekly", async () => {
+  state.capabilities = ["tasks:jd:create"];
+  state.assignable = [assigneeUser];
+  await mount("jd", false);
+  await clickButton("New task");
+  const dialog = descendants(container).find((node) => node.getAttribute?.("role") === "dialog");
+  const title = descendants(dialog).find((node) => node.getAttribute?.("aria-label") === "Task title");
+  await act(async () => reactProps(title).onChange({ target: { value: "Tax filing" } }));
+  const trigger = descendants(dialog).find((node) => node.getAttribute?.("aria-label") === "Assigned To (required): Select assignee");
+  await act(async () => trigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })));
+  await clickButton("Ada");
+  await act(async () => state.selects.get("Yearly")!());
+  await act(async () => state.selects.get("June")!());
+  await act(async () => state.selects.get("Weekly")!());
+  expect(descendants(dialog).some((node) => node.getAttribute?.("aria-label")?.startsWith("Cycle end"))).toBe(false);
+  await act(async () => state.selects.get("Yearly")!());
+  expect(descendants(dialog).some((node) => node.getAttribute?.("aria-label") === "Cycle end month: December")).toBe(true);
+  await act(async () => state.selects.get("June")!());
+  const form = descendants(dialog).find((node) => node.tagName === "FORM");
+  await act(async () => { reactProps(form).onSubmit({ preventDefault: () => {} }); await Promise.resolve(); });
+  expect(state.createWrites[0]).toMatchObject({ recurrence: "annually", cycleEndMonthDay: 631 });
 });
 
 test("turning confirmation off on edit sends null", async () => {

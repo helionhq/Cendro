@@ -4,7 +4,7 @@ import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_genera
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { currentJdCycle, defaultTimeZone, nextJdCycleStart, sameJdGrid, type JdRecurrence, type JdSchedule } from "./taskCycles";
+import { currentJdCycle, defaultTimeZone, nextJdCycleStart, matchesJdSchedule, sameJdGrid, type JdRecurrence, type JdSchedule } from "./taskCycles";
 import { hasCycleEnd, isValidCycleEnd, normalizeCycleEnd } from "../src/lib/jd-cycle-end";
 import { effectiveCurrentJdCycle, elapsedJdOccurrences, loadWorkCalendar, occurrenceDeadline, type WorkCalendar } from "./workCalendar";
 import { activeCompanyMembershipIds, assertCanAssign, assertCanChangeTaskConfirmer, assertCanDeleteTask, assertCanUpdateTask, canViewTask, getManagedMembershipIds, hasAllManagedMemberships, hasAnyManagedMembership, canConfirmTasks, managerMembershipIdsOf, memberFirstName, memberFullName, membershipCapabilities, requireCapability, requireCompanyAccess, roleNameCapabilities, scanManagedMembershipIds, scopedMembershipIds } from "./permissions";
@@ -65,29 +65,38 @@ function cleanOptionalText(value?: string) { const text = value?.trim(); return 
 function cleanOptionalQuantity(value?: number) { return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined; }
 const cycleEndValidator = v.optional(v.union(v.number(), v.null()));
 
-/**
- * The schedule a write asks for. An omitted cycle end keeps the task's while
- * the frequency stays, and a new frequency starts from the calendar default:
- * "15 June" means nothing for a monthly task. null returns to the default.
- */
+// Omission keeps the current schedule for the same frequency. Null explicitly resets the end.
 export function requestedJdSchedule(current: JdSchedule | null, recurrence: JdRecurrence, cycleEndMonthDay: number | null | undefined): JdSchedule {
   if (cycleEndMonthDay != null) {
     if (!hasCycleEnd(recurrence)) throw new ConvexError("Only monthly and longer frequencies can set when a cycle ends.");
-    if (!isValidCycleEnd(cycleEndMonthDay)) throw new ConvexError("A cycle can end on the 1st to the 28th, or on the last day of the month.");
+    if (!isValidCycleEnd(cycleEndMonthDay)) throw new ConvexError("Choose a valid cycle end month and day.");
   }
   const kept = current?.recurrence === recurrence ? current.cycleEndMonthDay : undefined;
   const cycleEnd = normalizeCycleEnd(recurrence, cycleEndMonthDay === undefined ? kept : cycleEndMonthDay ?? undefined);
   return cycleEnd === undefined ? { recurrence } : { recurrence, cycleEndMonthDay: cycleEnd };
 }
 
-export function applyJdSchedule(task: Doc<"jdTasks">, schedule: JdSchedule) {
+export async function resetJdSchedule(ctx: MutationCtx, task: Doc<"jdTasks">, schedule: JdSchedule, start: number, now: number) {
+  // Link proof submitted before requests stored an evidence ID, while its owner is unambiguous.
+  if (task.scheduleVersion === undefined && task.status === "awaiting_confirmation" && task.statusCycleStart !== undefined) {
+    const pending = await pendingConfirmationRequest(ctx, "jd", task._id, task.statusCycleStart, task);
+    if (pending && !pending.evidenceId) {
+      const evidence = await activeTaskEvidence(ctx, "jd", task._id, task.statusCycleStart);
+      if (evidence) await ctx.db.patch(pending._id, { evidenceId: evidence._id });
+    }
+  }
+  await retireJdHistoryAtCycle(ctx, task._id, start, now);
+  task.scheduleVersion = (task.scheduleVersion ?? 0) + 1;
+  task.cycleStartedAt = start;
+  task.statusCycleStart = start;
+  task.status = "due";
   task.recurrence = schedule.recurrence;
   if (schedule.cycleEndMonthDay === undefined) delete task.cycleEndMonthDay;
   else task.cycleEndMonthDay = schedule.cycleEndMonthDay;
 }
 
 function jdScheduleSnapshot(task: Doc<"jdTasks">) {
-  return { recurrence: task.recurrence, cycleEndMonthDay: task.cycleEndMonthDay, cycleStartedAt: task.cycleStartedAt };
+  return { recurrence: task.recurrence, cycleEndMonthDay: task.cycleEndMonthDay, cycleStartedAt: task.cycleStartedAt, scheduleVersion: task.scheduleVersion };
 }
 async function enrich(ctx: Ctx, ids: Id<"companyMemberships">[]) {
   const uniqueIds = Array.from(new Set(ids));
@@ -159,12 +168,12 @@ function requireTaskAssignee(assignees: Id<"companyMemberships">[]) {
 
 const CONFIRMATION_REQUEST_LIMIT = 100;
 
-async function pendingConfirmationRequest(ctx: Ctx, taskType: TaskKind, taskId: string, cycleStart?: number, grid?: JdSchedule) {
+async function pendingConfirmationRequest(ctx: Ctx, taskType: TaskKind, taskId: string, cycleStart?: number, grid?: Pick<Doc<"jdTasks">, "recurrence" | "scheduleVersion">) {
   if (taskType === "jd") {
     const request = ctx.db.query("taskConfirmationRequests").withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", taskType).eq("taskId", taskId).eq("cycleStart", cycleStart!));
     return grid === undefined
       ? await request.first()
-      : await request.filter((q) => q.and(q.eq(q.field("recurrence"), grid.recurrence), q.eq(q.field("cycleEndMonthDay"), grid.cycleEndMonthDay))).first();
+      : await request.filter((q) => q.and(q.eq(q.field("recurrence"), grid.recurrence), q.eq(q.field("scheduleVersion"), grid.scheduleVersion))).first();
   }
   return await ctx.db.query("taskConfirmationRequests").withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", taskType).eq("taskId", taskId)).filter((q) => q.eq(q.field("cycleStart"), undefined)).first();
 }
@@ -184,7 +193,7 @@ async function resolveConfirmationRequest(ctx: MutationCtx, request: Doc<"taskCo
       return;
     }
     const cycleStart = request.cycleStart;
-    const retired = !sameJdGrid(request, task);
+    const retired = !matchesJdSchedule(request, task);
     if (retired || !(await currentJdCompletion(ctx, taskId, cycleStart))) {
       await ctx.db.insert("jdTaskCompletions", {
         companyId: request.companyId,
@@ -351,7 +360,7 @@ async function currentJdCompletion(ctx: Ctx, taskId: Id<"jdTasks">, cycleStart: 
   return await ctx.db.query("jdTaskCompletions").withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId).eq("cycleStart", cycleStart)).filter((q) => q.eq(q.field("retiredAt"), undefined)).unique();
 }
 
-export async function retireJdHistoryAtCycle(ctx: MutationCtx, taskId: Id<"jdTasks">, cycleStart: number, now = Date.now()) {
+async function retireJdHistoryAtCycle(ctx: MutationCtx, taskId: Id<"jdTasks">, cycleStart: number, now = Date.now()) {
   const [done, missed] = await Promise.all([currentJdCompletion(ctx, taskId, cycleStart), currentJdCycleRecord(ctx, taskId, cycleStart)]);
   if (done) await ctx.db.patch(done._id, { retiredAt: now });
   if (missed) await ctx.db.patch(missed._id, { retiredAt: now });
@@ -407,7 +416,7 @@ export async function preserveJdCompletionStamp(ctx: MutationCtx, task: Doc<"jdT
   await ctx.db.insert("jdTaskCompletions", { companyId: task.companyId, jdTaskId: task._id, cycleStart: stampedStart, cycleEnd: occurrenceDeadline(cal, task, stampedEnd, timeZone) ?? stampedEnd, completedAt: stampedEnd });
 }
 
-function scheduleMissedJdCycleCatchUp(ctx: MutationCtx, task: Doc<"jdTasks">, currentCycleStart: number, schedule?: JdSchedule & { cycleStartedAt: number }, timeZone?: string) {
+function scheduleMissedJdCycleCatchUp(ctx: MutationCtx, task: Doc<"jdTasks">, currentCycleStart: number, schedule?: ReturnType<typeof jdScheduleSnapshot>, timeZone?: string) {
   if (task.pausedAt !== undefined) return;
   const needsCatchUp = schedule
     ? currentJdCycle(schedule, task.cycleStartedAt, timeZone).start < currentJdCycle(schedule, Date.now(), timeZone).start
@@ -1068,6 +1077,21 @@ export const getJd = query({
   },
 });
 
+export const previewJdCycle = query({
+  args: { companyId: v.id("companies"), recurrence: recurrenceValidator, cycleEndMonthDay: cycleEndValidator, now: v.number() },
+  handler: async (ctx, args) => {
+    const { company, capabilities } = await requireCompanyAccess(ctx, args.companyId);
+    if (!capabilities.has("tasks:jd:create") && !capabilities.has("tasks:jd:update:any") && !capabilities.has("tasks:jd:update:managed") && !capabilities.has("tasks:jd:update:self")) {
+      throw new ConvexError("You do not have access to do that.");
+    }
+    if (!Number.isFinite(args.now) || args.now < 0 || args.now > Date.UTC(9999, 0)) throw new ConvexError("Invalid date.");
+    const schedule = requestedJdSchedule(null, args.recurrence, args.cycleEndMonthDay);
+    const calendar = await loadWorkCalendar(ctx, args.companyId);
+    const cycle = effectiveCurrentJdCycle(calendar, schedule, args.now, company.timeZone);
+    return { ...cycle, dueAt: occurrenceDeadline(calendar, schedule, cycle.end, company.timeZone) ?? cycle.end };
+  },
+});
+
 export const createJd = mutation({
   args: { companyId: v.id("companies"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), time: v.optional(v.string()), quantity: v.optional(v.number()), recurrence: recurrenceValidator, cycleEndMonthDay: cycleEndValidator, evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())), assigneeMembershipIds: v.array(v.id("companyMemberships")) },
   handler: async (ctx, args) => {
@@ -1089,7 +1113,7 @@ export const createJd = mutation({
 });
 
 export const updateJd = mutation({
-  args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), time: v.optional(v.string()), quantity: v.optional(v.number()), recurrence: recurrenceValidator, cycleEndMonthDay: cycleEndValidator, evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())), assigneeMembershipIds: v.array(v.id("companyMemberships")) },
+  args: { companyId: v.id("companies"), taskId: v.id("jdTasks"), title: v.string(), description: v.optional(v.string()), notes: v.optional(v.string()), time: v.optional(v.string()), quantity: v.optional(v.number()), recurrence: v.optional(recurrenceValidator), cycleEndMonthDay: cycleEndValidator, expectedScheduleVersion: v.optional(v.number()), evidenceRequired: v.optional(v.boolean()), confirmerMembershipId: v.optional(v.union(v.id("companyMemberships"), v.null())), assigneeMembershipIds: v.array(v.id("companyMemberships")) },
   handler: async (ctx, args) => {
     const { membership, capabilities } = await requireCompanyAccess(ctx, args.companyId);
     const task = await ctx.db.get(args.taskId);
@@ -1107,7 +1131,10 @@ export const updateJd = mutation({
     const now = Date.now();
     const timeZone = await companyTimeZone(ctx, args.companyId);
     const calendar = await loadWorkCalendar(ctx, args.companyId);
-    const schedule = requestedJdSchedule(task, args.recurrence, args.cycleEndMonthDay);
+    if (args.expectedScheduleVersion !== undefined && args.expectedScheduleVersion !== (task.scheduleVersion ?? 0)) {
+      throw new ConvexError("The schedule changed while you were editing. Reopen the task to review it.");
+    }
+    const schedule = requestedJdSchedule(task, args.recurrence ?? task.recurrence, args.cycleEndMonthDay);
     const gridChanged = !sameJdGrid(task, schedule);
     const oldCycleStart = effectiveCurrentJdCycle(calendar, task, now, timeZone).start;
     await preserveJdCompletionStamp(ctx, task, oldCycleStart, timeZone, calendar);
@@ -1127,7 +1154,6 @@ export const updateJd = mutation({
     const q = cleanOptionalQuantity(args.quantity);
     if (q === undefined) delete nextTask.quantity;
     else nextTask.quantity = q;
-    applyJdSchedule(nextTask, schedule);
     if (args.evidenceRequired !== undefined) {
       if (args.evidenceRequired) nextTask.evidenceRequired = true;
       else delete nextTask.evidenceRequired;
@@ -1138,10 +1164,7 @@ export const updateJd = mutation({
     }
     nextTask.assigneeMembershipIds = args.assigneeMembershipIds;
     if (gridChanged) {
-      await retireJdHistoryAtCycle(ctx, task._id, nextCycleStart, now);
-      nextTask.cycleStartedAt = nextCycleStart;
-      nextTask.status = "due";
-      nextTask.statusCycleStart = nextCycleStart;
+      await resetJdSchedule(ctx, nextTask, schedule, nextCycleStart, now);
     }
     nextTask.updatedAt = now;
     await ctx.db.replace(args.taskId, nextTask);
@@ -1212,8 +1235,8 @@ export const updateJdFields = mutation({
     const now = Date.now();
     const timeZone = await companyTimeZone(ctx, args.companyId);
     const calendar = await loadWorkCalendar(ctx, args.companyId);
-    const schedule = args.recurrence !== undefined || args.cycleEndMonthDay !== undefined ? requestedJdSchedule(task, args.recurrence ?? task.recurrence, args.cycleEndMonthDay) : undefined;
-    const gridChanged = schedule !== undefined && !sameJdGrid(task, schedule);
+    const schedule = requestedJdSchedule(task, args.recurrence ?? task.recurrence, args.cycleEndMonthDay);
+    const gridChanged = !sameJdGrid(task, schedule);
     const currentCycleStart = effectiveCurrentJdCycle(calendar, task, now, timeZone).start;
     await preserveJdCompletionStamp(ctx, task, currentCycleStart, timeZone, calendar);
     await scheduleMissedJdCycleCatchUp(ctx, task, currentCycleStart, gridChanged ? jdScheduleSnapshot(task) : undefined, timeZone);
@@ -1239,13 +1262,9 @@ export const updateJdFields = mutation({
       if (q === undefined) delete nextTask.quantity;
       else nextTask.quantity = q;
     }
-    if (schedule !== undefined && gridChanged) {
+    if (gridChanged) {
       const nextCycleStart = effectiveCurrentJdCycle(calendar, schedule, now, timeZone).start;
-      applyJdSchedule(nextTask, schedule);
-      await retireJdHistoryAtCycle(ctx, task._id, nextCycleStart, now);
-      nextTask.cycleStartedAt = nextCycleStart;
-      nextTask.status = "due";
-      nextTask.statusCycleStart = nextCycleStart;
+      await resetJdSchedule(ctx, nextTask, schedule, nextCycleStart, now);
     }
     if (args.assigneeMembershipIds !== undefined) nextTask.assigneeMembershipIds = args.assigneeMembershipIds;
     if (args.evidenceRequired !== undefined) {
@@ -1308,7 +1327,7 @@ async function setJdStatus(ctx: MutationCtx, companyId: Id<"companies">, taskId:
           cycleStart: cycle.start,
           cycleEnd: occurrenceDeadline(calendar, task, cycle.end, timeZone) ?? cycle.end,
           recurrence: task.recurrence,
-          cycleEndMonthDay: task.cycleEndMonthDay,
+          scheduleVersion: task.scheduleVersion,
           evidenceId,
           confirmerMembershipId: confirmer,
           submittedByMembershipId: membership._id,
@@ -1397,7 +1416,7 @@ export const updateJdStatus = mutation({
 });
 
 export const catchUpMissedJdCycles = internalMutation({
-  args: { taskId: v.id("jdTasks"), schedule: v.optional(v.object({ recurrence: recurrenceValidator, cycleEndMonthDay: v.optional(v.number()), cycleStartedAt: v.number(), through: v.optional(v.number()), stoppedAt: v.optional(v.number()), deadlineThrough: v.optional(v.number()) })) },
+  args: { taskId: v.id("jdTasks"), schedule: v.optional(v.object({ recurrence: recurrenceValidator, cycleEndMonthDay: v.optional(v.number()), scheduleVersion: v.optional(v.number()), cycleStartedAt: v.number(), through: v.optional(v.number()), stoppedAt: v.optional(v.number()), deadlineThrough: v.optional(v.number()) })) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.taskId);
     if (!task) return null;
@@ -1877,16 +1896,14 @@ export const sendBackTaskCompletion = mutation({
     const now = Date.now();
     const jdTaskId = request.taskType === "jd" ? ctx.db.normalizeId("jdTasks", request.taskId) : null;
     const jdTask = jdTaskId ? await ctx.db.get(jdTaskId) : null;
-    // The rejected proof goes, wherever a schedule change left it. Older rows
-    // without a link fall back to the cycle's active proof, which after a
-    // schedule change may be the current grid's, so they keep theirs.
+    // Only the original schedule can safely delete unlinked proof by cycle start.
     if (request.evidenceId) await deleteTaskEvidence(ctx, request.evidenceId);
-    else if (!jdTask || sameJdGrid(request, jdTask)) await deleteActiveTaskEvidence(ctx, request.taskType, request.taskId, request.cycleStart);
+    else if (!jdTask || matchesJdSchedule(request, jdTask)) await deleteActiveTaskEvidence(ctx, request.taskType, request.taskId, request.cycleStart);
     if (request.taskType === "jd") {
       const taskId = jdTaskId;
       const task = jdTask;
       if (taskId && task && task.companyId === args.companyId && request.cycleStart !== undefined) {
-        if (!sameJdGrid(request, task)) {
+        if (!matchesJdSchedule(request, task)) {
           if (request.cycleEnd !== undefined) {
             await ctx.db.insert("jdTaskCycleRecords", { companyId: args.companyId, jdTaskId: taskId, cycleStart: request.cycleStart, cycleEnd: request.cycleEnd, status: "missed", recordedAt: now, retiredAt: now });
           }
@@ -2432,6 +2449,7 @@ export const listAwaitingConfirmation = query({
         submittedAt: request.submittedAt,
         cycleStart: request.cycleStart ?? null,
         cycleEnd: request.cycleEnd ?? null,
+        previousSchedule: "recurrence" in task && !matchesJdSchedule(request, task),
       })),
     };
   },

@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
 import { analyticsScopedMembershipIds, assertAnalyticsViewAccess, buildSopVisibilityContext, requireCompanyAccess, sopListScopeAuth, taskHasVisibleAssignee, visibleAssigneeMembershipIds, visibleSop } from "./permissions";
-import { currentJdCycle, jdRecurrences, localDateField, localDayIndexAt, sameJdGrid, type JdRecurrence } from "./taskCycles";
+import { currentJdCycle, jdRecurrences, localDateField, localDayIndexAt, matchesJdSchedule, type JdRecurrence } from "./taskCycles";
 import { jdOccurrencesDueBetween, effectiveCurrentJdCycle, loadWorkCalendar, maxHolidaySpanDays, occurrenceDeadline } from "./workCalendar";
 import { bucketIndexFor, dashboardPeriodValidator, resolveDashboardPeriod, type DashboardPeriod } from "./dashboardTime";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -437,7 +437,7 @@ export const dashboard = query({
       }
       const recorded = new Set<number>();
       for (const row of [...completions, ...missed]) if (row.retiredAt === undefined) recorded.add(row.cycleStart);
-      for (const request of pending) if (request.cycleStart !== undefined && sameJdGrid(request, task)) recorded.add(request.cycleStart);
+      for (const request of pending) if (request.cycleStart !== undefined && matchesJdSchedule(request, task)) recorded.add(request.cycleStart);
       for (const cycle of candidates) {
         if (recorded.has(cycle.start)) continue;
         unrecordedJdItems.push({ taskId: task._id, title: task.title, reference: task.reference, recurrence: task.recurrence, at: cycle.deadline - 1, status: "missed", assigneeIds: assignees });

@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
-import { currentJdCycle, nextJdCycleStart, sameJdGrid } from "./taskCycles";
+import { currentJdCycle, nextJdCycleStart, matchesJdSchedule } from "./taskCycles";
 
 export type JdLedgerRows = {
   completions: Doc<"jdTaskCompletions">[];
@@ -19,7 +19,7 @@ const rebuildPageSize = 4;
 const rebuildMonthsPerPage = 6;
 
 export function jdLedgerOutcomes(
-  task: Pick<Doc<"jdTasks">, "recurrence" | "cycleEndMonthDay">,
+  task: Pick<Doc<"jdTasks">, "recurrence" | "cycleEndMonthDay" | "scheduleVersion">,
   timeZone: string | null,
   rows: JdLedgerRows,
 ): JdOutcome[] {
@@ -44,7 +44,7 @@ export function jdLedgerOutcomes(
 
   const pendingStarts = new Set<number>();
   for (const request of rows.pending) {
-    if (request.cycleStart === undefined || !sameJdGrid(request, task)) continue;
+    if (request.cycleStart === undefined || !matchesJdSchedule(request, task)) continue;
     pendingStarts.add(request.cycleStart);
     put(request.cycleStart, cycleEndAt(request.cycleEnd, request.cycleStart, request.submittedAt) - 1, false);
   }
@@ -57,7 +57,7 @@ export function jdLedgerOutcomes(
     start: cycle.start,
     dueAt: cycle.dueAt,
     retired: cycle.retired,
-    status: cycle.completed ? "done" : pendingStarts.has(cycle.start) ? "waiting" : "missed",
+    status: cycle.completed ? "done" : !cycle.retired && pendingStarts.has(cycle.start) ? "waiting" : "missed",
   }));
 }
 

@@ -507,7 +507,7 @@ describe("task completion confirmation", () => {
     expect(completion?.retiredAt).toBe(utc(29));
   });
 
-  test("moving a cycle end retires a pending request even when the new cycle starts the same day", async () => {
+  test.each([false, true])("a previous schedule cannot complete a cycle with the same start (switch back: %s)", async (switchBack) => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.UTC(2027, 2, 10, 12));
     const f = await createAuthzFixture();
@@ -522,15 +522,18 @@ describe("task completion confirmation", () => {
       assigneeMembershipIds: [f.employee1M],
       confirmerMembershipId: f.managerM,
     });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
     const request = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
 
     // February 2027 ends on the 28th, so both grids start a cycle on 1 March.
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, cycleEndMonthDay: 1228 });
+    if (switchBack) await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, cycleEndMonthDay: null });
+    const pending = await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" });
+    expect(pending.rows[0].previousSchedule).toBe(true);
     await manager.mutation(api.tasks.confirmTaskCompletion, { companyId: f.companyA, requestId: request._id });
 
     const task = await admin.query(api.tasks.getJd, { companyId: f.companyA, taskId });
-    expect(task.task.state).toMatchObject({ rawStatus: "due", currentCycleStart: request.cycleStart, currentCycleEnd: Date.UTC(2027, 2, 29) });
+    expect(task.task.state).toMatchObject({ rawStatus: "due", currentCycleStart: request.cycleStart, currentCycleEnd: switchBack ? Date.UTC(2027, 3, 1) : Date.UTC(2027, 2, 29) });
     const completion = await f.t.run(async (ctx) => await ctx.db
       .query("jdTaskCompletions")
       .withIndex("by_task_and_cycleStart", (q) => q.eq("jdTaskId", taskId).eq("cycleStart", request.cycleStart!))
@@ -552,10 +555,10 @@ describe("task completion confirmation", () => {
     const admin = f.asUser("adminA");
     const manager = f.asUser("managerA");
     const taskId = await admin.mutation(api.tasks.createJd, { companyId: f.companyA, title: "Shared start", recurrence: "monthly", assigneeMembershipIds: [f.employee1M], confirmerMembershipId: f.managerM });
-    await f.asUser("employeeA1").mutation(api.tasks.completeJd, { companyId: f.companyA, taskId, evidence: { text: "Old proof" } });
+    await f.asUser("employeeA1").mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId, evidence: { text: "Old proof" } });
     const request = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, cycleEndMonthDay: 1228 });
-    await manager.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId, evidence: { text: "New proof" } });
+    await manager.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId, evidence: { text: "New proof" } });
     return { f, manager, taskId, request };
   }
 
@@ -576,9 +579,10 @@ describe("task completion confirmation", () => {
   });
 
   test.each([
-    ["sent with the submission", false],
-    ["added by a retry", true],
-  ])("sending back a request whose start the new schedule does not share removes its proof %s", async (_, addedByRetry) => {
+    "sent with the submission",
+    "added by a retry",
+    "submitted before evidence IDs were stored",
+  ])("sending back a request after a schedule change removes proof %s", async (scenario) => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.UTC(2027, 2, 10, 12));
     const f = await createAuthzFixture();
@@ -592,9 +596,12 @@ describe("task completion confirmation", () => {
     const storageId = await f.t.run(async (ctx) => await ctx.storage.store(new Blob(["proof"])));
     const claimId = await f.t.run(async (ctx) => await ctx.db.insert("taskUploadClaims", { companyId: f.companyA, membershipId: f.employee1M, storageId, createdAt: Date.now() }));
     const employee = f.asUser("employeeA1");
-    if (addedByRetry) await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId });
-    await employee.mutation(api.tasks.completeJd, { companyId: f.companyA, taskId, evidence: { text: "Old proof", files: [{ storageId, fileName: "proof.txt", claimId }] } });
+    if (scenario === "added by a retry") await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId });
+    await employee.mutation(api.tasks.updateJdStatus, { status: "completed", companyId: f.companyA, taskId, evidence: { text: "Old proof", files: [{ storageId, fileName: "proof.txt", claimId }] } });
     const request = (await manager.query(api.tasks.listAwaitingConfirmation, { companyId: f.companyA, taskType: "jd" })).rows[0];
+    if (scenario === "submitted before evidence IDs were stored") {
+      await f.t.run((ctx) => ctx.db.patch(request._id, { evidenceId: undefined }));
+    }
     // Cycles now end on the 25th, so the current one starts 26 February.
     await admin.mutation(api.tasks.updateJdFields, { companyId: f.companyA, taskId, cycleEndMonthDay: 1225 });
 

@@ -7,7 +7,7 @@ import { canChangeTaskConfirmer, getManagedMembershipIds, hasAllManagedMembershi
 import type { Capability } from "../src/lib/permissions";
 import { effectiveCurrentJdCycle, elapsedJdOccurrences, loadWorkCalendar } from "./workCalendar";
 import { defaultTimeZone, sameJdGrid } from "./taskCycles";
-import { applyConfirmerChange, applyJdSchedule, assertConfirmerInCompany, canManageJdLifecycle, preserveJdCompletionStamp, reconcileOneTimeOverdue, recordMissedJdCycles, requestedJdSchedule, retireJdHistoryAtCycle, transitionJdTaskActiveState, type TaskVisibilityAuth } from "./tasks";
+import { applyConfirmerChange, assertConfirmerInCompany, canManageJdLifecycle, preserveJdCompletionStamp, reconcileOneTimeOverdue, recordMissedJdCycles, requestedJdSchedule, resetJdSchedule, transitionJdTaskActiveState, type TaskVisibilityAuth } from "./tasks";
 import { syncReferenceCounter } from "./references";
 import { normalizeEmail, nonEmpty } from "./validation";
 
@@ -626,7 +626,6 @@ export const commitTaskImportBatch = mutation({
             if (item.draft.quantity === null || item.draft.quantity === undefined) delete nextTask.quantity;
             else nextTask.quantity = item.draft.quantity;
           }
-          applyJdSchedule(nextTask, schedule);
           if (item.assigneePatchRequested) nextTask.assigneeMembershipIds = item.assigneeMembershipIds;
           if (hasField(item.draft, "evidenceRequired")) {
             if (item.draft.evidenceRequired === true) nextTask.evidenceRequired = true;
@@ -641,10 +640,7 @@ export const commitTaskImportBatch = mutation({
             if (item.lifecycleChange === "pause" && rolled.status === "completed" && rolled.statusCycleStart !== undefined) {
               await preserveJdCompletionStamp(ctx, rolled, rolled.statusCycleStart + 1, company.timeZone ?? defaultTimeZone, calendar);
             }
-            await retireJdHistoryAtCycle(ctx, task._id, nextCycleStart, now);
-            nextTask.cycleStartedAt = nextCycleStart;
-            nextTask.status = "due";
-            nextTask.statusCycleStart = nextCycleStart;
+            await resetJdSchedule(ctx, nextTask, schedule, nextCycleStart, now);
           }
           nextTask.updatedAt = now;
           await ctx.db.replace(task._id, nextTask);

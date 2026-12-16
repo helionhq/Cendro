@@ -844,6 +844,22 @@ describe("dashboard period breakdowns", () => {
     expect(daily).toMatchObject({ jdCount: 1, due: 1, missed: 1, upcoming: { count: 1, dueDate: dateField(now) } });
   });
 
+  test("a June year-end appears in June's upcoming work and completions", async () => {
+    const now = Date.UTC(2027, 5, 10, 12);
+    vi.setSystemTime(now);
+    const { t, companyId, adminMembershipId } = await seedBareCompany();
+    const admin = t.withIdentity(identity("admin"));
+    const taskId = await admin.mutation(api.tasks.createJd, { companyId, title: "Tax year", recurrence: "annually", cycleEndMonthDay: 631, assigneeMembershipIds: [adminMembershipId] });
+    const summary = async () => {
+      const dashboard = await admin.query(api.analytics.dashboard, { companyId, now, period: monthPeriod(now) });
+      return dashboard.jd.byFrequency.find((row) => row.recurrence === "annually");
+    };
+    expect(await summary()).toMatchObject({ upcoming: { count: 1, dueDate: "2027-06-30" } });
+    await admin.mutation(api.tasks.updateJdStatus, { companyId, taskId, status: "completed" });
+    await refreshJdReport(t);
+    expect(await summary()).toMatchObject({ done: 1, due: 1, upcoming: null });
+  });
+
   test("a monthly JD completed early counts at its deadline inside the period", { timeout: 15_000 }, async () => {
     const { t, companyId, adminMembershipId } = await seedBareCompany();
     const now = Date.now();

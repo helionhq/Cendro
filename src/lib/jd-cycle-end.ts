@@ -1,19 +1,10 @@
-/**
- * When a month-based JD task's cycles end: monthly work that closes on the
- * 25th, or a yearly task that follows a 30 June tax year. Stored as
- * month * 100 + day (30 June → 630), the shape repeating holidays use; day 31
- * means the month's last day. Daily to semi-monthly tasks have no cycle end,
- * and the calendar default (31 December) is never stored.
- */
+// Month × 100 + day, with 31 meaning the last day. An absent value uses calendar boundaries.
 export const cycleEndRecurrences = ["monthly", "quarterly", "semiannually", "annually"] as const;
 export type CycleEndRecurrence = (typeof cycleEndRecurrences)[number];
-export type CalendarDate = { year: number; month: number; day: number };
+type CalendarDate = { year: number; month: number; day: number };
 
 export const DEFAULT_CYCLE_END = 1231;
 export const LAST_DAY_OF_MONTH = 31;
-/** Later days would not exist in every month, so only the last day is offered past the 28th. */
-export const MAX_FIXED_CYCLE_END_DAY = 28;
-
 const monthsPerCycle: Record<CycleEndRecurrence, number> = { monthly: 1, quarterly: 3, semiannually: 6, annually: 12 };
 
 export function hasCycleEnd(recurrence: string): recurrence is CycleEndRecurrence {
@@ -31,7 +22,7 @@ export function cycleEndDay(monthDay: number) {
 export function isValidCycleEnd(monthDay: number) {
   const month = cycleEndMonth(monthDay);
   const day = cycleEndDay(monthDay);
-  return Number.isInteger(monthDay) && month >= 1 && month <= 12 && ((day >= 1 && day <= MAX_FIXED_CYCLE_END_DAY) || day === LAST_DAY_OF_MONTH);
+  return Number.isInteger(monthDay) && month >= 1 && month <= 12 && day >= 1 && day <= LAST_DAY_OF_MONTH;
 }
 
 /**
@@ -43,7 +34,10 @@ export function isValidCycleEnd(monthDay: number) {
 export function normalizeCycleEnd(recurrence: string, monthDay: number | undefined): number | undefined {
   if (monthDay === undefined || !hasCycleEnd(recurrence)) return undefined;
   const span = monthsPerCycle[recurrence];
-  const canonical = (12 - ((12 - cycleEndMonth(monthDay)) % span)) * 100 + cycleEndDay(monthDay);
+  const month = 12 - ((12 - cycleEndMonth(monthDay)) % span);
+  const day = cycleEndDay(monthDay);
+  // For yearly schedules, June 30 and the last day of June are the same choice.
+  const canonical = month * 100 + (day > lastFixedDay(recurrence, month) ? LAST_DAY_OF_MONTH : day);
   return canonical === DEFAULT_CYCLE_END ? undefined : canonical;
 }
 
@@ -57,6 +51,10 @@ export function cycleEndMonthGroups(recurrence: CycleEndRecurrence): { month: nu
     const months = Array.from({ length: 12 / span }, (_, index) => offset + 1 + index * span);
     return { month: months[months.length - 1], months };
   });
+}
+
+export function lastFixedDay(recurrence: CycleEndRecurrence, month: number) {
+  return recurrence === "annually" ? new Date(Date.UTC(2000, month, 0)).getUTCDate() - 1 : LAST_DAY_OF_MONTH - 1;
 }
 
 function daysInMonth(monthIndex: number) {
