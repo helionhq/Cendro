@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
 import { analyticsScopedMembershipIds, assertAnalyticsViewAccess, buildSopVisibilityContext, requireCompanyAccess, sopListScopeAuth, taskHasVisibleAssignee, visibleAssigneeMembershipIds, visibleSop } from "./permissions";
-import { currentJdCycle, jdRecurrences, localDateField, localDayIndexAt, type JdRecurrence } from "./taskCycles";
+import { currentJdCycle, jdRecurrences, localDateField, localDayIndexAt, matchesJdSchedule, type JdRecurrence } from "./taskCycles";
 import { jdOccurrencesDueBetween, effectiveCurrentJdCycle, loadWorkCalendar, maxHolidaySpanDays, occurrenceDeadline } from "./workCalendar";
 import { bucketIndexFor, dashboardPeriodValidator, resolveDashboardPeriod, type DashboardPeriod } from "./dashboardTime";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -254,6 +254,7 @@ export const dashboardFilters = query({
 });
 
 type JdItem = {
+  cycleKey: string;
   taskId: Id<"jdTasks">;
   title: string;
   reference: string;
@@ -292,7 +293,7 @@ async function loadJdNotDone(
   const items = new Map<string, JdItem>();
   const add = (task: Doc<"jdTasks">, outcome: JdOutcome) => {
     if (outcome.status === "done" || outcome.dueAt < period.start || outcome.dueAt > period.end || jdOutcomeCountableAt(outcome) > now) return;
-    items.set(`${task._id}:${outcome.start}:${outcome.retired}`, { taskId: task._id, title: task.title, reference: task.reference, recurrence: task.recurrence, at: outcome.dueAt, status: outcome.status, assigneeIds: [] });
+    items.set(`${task._id}:${outcome.key}`, { cycleKey: outcome.key, taskId: task._id, title: task.title, reference: task.reference, recurrence: task.recurrence, at: outcome.dueAt, status: outcome.status, assigneeIds: [] });
   };
   const completionsStartingBetween = (task: Doc<"jdTasks">, from: number, to: number) => takeBudgetedRows(
     completeness,
@@ -300,7 +301,9 @@ async function loadJdNotDone(
   );
 
   const pendingByTask = new Map(await mapInWaves(tasks, async ({ task }) => {
-    const from = period.start - (maxJdCycleDays[task.recurrence] + holidaySpanDays + 1) * 86_400_000;
+    // Requests from before a frequency change may span a longer cycle.
+    const days = task.scheduleVersion === undefined ? maxJdCycleDays[task.recurrence] : maxJdCycleDays.annually;
+    const from = period.start - (days + holidaySpanDays + 1) * 86_400_000;
     return [task._id, await takeBudgetedRows(
       completeness,
       (limit) => ctx.db.query("taskConfirmationRequests").withIndex("by_taskType_and_taskId_and_cycleStart", (q) => q.eq("taskType", "jd").eq("taskId", task._id).gte("cycleStart", from).lte("cycleStart", period.end)).take(limit),
@@ -414,7 +417,7 @@ export const dashboard = query({
 
     const unrecordedJdItems: JdItem[] = [];
     await mapInWaves(visibleJdTasks, async ({ task, assignees }) => {
-      const elapsed = jdOccurrencesDueBetween(calendar, task.recurrence, task.cycleStartedAt, now, windowStart, windowEnd, 200, timeZone);
+      const elapsed = jdOccurrencesDueBetween(calendar, task, task.cycleStartedAt, now, windowStart, windowEnd, 200, timeZone);
       if (elapsed.truncated) completeness.isTruncated = true;
       const candidates = elapsed.occurrences.filter((cycle) => cycle.deadline - 1 < now && !(task.status === "completed" && task.statusCycleStart === cycle.start));
       if (candidates.length === 0) return;
@@ -437,10 +440,10 @@ export const dashboard = query({
       }
       const recorded = new Set<number>();
       for (const row of [...completions, ...missed]) if (row.retiredAt === undefined) recorded.add(row.cycleStart);
-      for (const request of pending) if (request.cycleStart !== undefined && request.recurrence === task.recurrence) recorded.add(request.cycleStart);
+      for (const request of pending) if (request.cycleStart !== undefined && matchesJdSchedule(request, task)) recorded.add(request.cycleStart);
       for (const cycle of candidates) {
         if (recorded.has(cycle.start)) continue;
-        unrecordedJdItems.push({ taskId: task._id, title: task.title, reference: task.reference, recurrence: task.recurrence, at: cycle.deadline - 1, status: "missed", assigneeIds: assignees });
+        unrecordedJdItems.push({ cycleKey: `${cycle.start}:current`, taskId: task._id, title: task.title, reference: task.reference, recurrence: task.recurrence, at: cycle.deadline - 1, status: "missed", assigneeIds: assignees });
       }
     });
     for (const item of unrecordedJdItems) jdCounts.push({ at: item.at, recurrence: item.recurrence, assigneeIds: item.assigneeIds, done: 0, missed: 1, waiting: 0 });
@@ -448,9 +451,9 @@ export const dashboard = query({
     const upcomingByRecurrence = new Map<JdRecurrence, number[]>();
     if (period.isCurrent) {
       for (const { task } of visibleJdTasks) {
-        const open = effectiveCurrentJdCycle(calendar, task.recurrence, now, timeZone);
-        const openDeadline = occurrenceDeadline(calendar, task.recurrence, open.end, timeZone);
-        if (openDeadline === null || open.start < currentJdCycle(task.recurrence, task.cycleStartedAt, timeZone).start) continue;
+        const open = effectiveCurrentJdCycle(calendar, task, now, timeZone);
+        const openDeadline = occurrenceDeadline(calendar, task, open.end, timeZone);
+        if (openDeadline === null || open.start < currentJdCycle(task, task.cycleStartedAt, timeZone).start) continue;
         if (task.statusCycleStart === open.start && (task.status === "completed" || task.status === "awaiting_confirmation")) continue;
         const deadline = openDeadline - 1;
         if (now <= deadline && deadline <= period.end) upcomingByRecurrence.set(task.recurrence, [...(upcomingByRecurrence.get(task.recurrence) ?? []), deadline]);
@@ -635,6 +638,7 @@ export const dashboard = query({
       ? await loadJdNotDone(ctx, visibleJdTasks, period, now, timeZone, maxHolidaySpanDays(calendar), unrecordedJdItems, completeness)
       : [];
     const jdNotDone = selfJdNotDone.map((item) => ({
+      cycleKey: item.cycleKey,
       taskId: item.taskId,
       reference: item.reference,
       title: item.title,

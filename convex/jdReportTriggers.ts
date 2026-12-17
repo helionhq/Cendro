@@ -1,7 +1,7 @@
 import type { Triggers } from "convex-helpers/server/triggers";
 import type { DataModel, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { currentJdCycle } from "./taskCycles";
+import { currentJdCycle, sameJdGrid } from "./taskCycles";
 
 export type JdReportWork = {
   months: { jdTaskId: Id<"jdTasks">; monthStart: number }[];
@@ -57,7 +57,7 @@ export function registerJdReportTriggers(triggers: Triggers<DataModel>) {
   triggers.register("jdTasks", async (ctx, change) => {
     const { oldDoc, newDoc } = change;
     if (!oldDoc) return;
-    if (!newDoc || oldDoc.pausedAt !== newDoc.pausedAt || oldDoc.recurrence !== newDoc.recurrence || oldDoc.assigneeMembershipIds.join() !== newDoc.assigneeMembershipIds.join()) {
+    if (!newDoc || oldDoc.pausedAt !== newDoc.pausedAt || !sameJdGrid(oldDoc, newDoc) || oldDoc.assigneeMembershipIds.join() !== newDoc.assigneeMembershipIds.join()) {
       pending(ctx).tasks.add(change.id);
     }
   });

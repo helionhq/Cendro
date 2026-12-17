@@ -3,7 +3,7 @@ import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { currentJdCycle, localDayBoundaryUtc, localDayIndexAt, nextJdCycleStart, previousJdCycleStart, timeZoneOrDefault, type JdRecurrence } from "./taskCycles";
+import { currentJdCycle, jdSchedule, localDayBoundaryUtc, localDayIndexAt, nextJdCycleStart, previousJdCycleStart, timeZoneOrDefault, type JdGrid } from "./taskCycles";
 import { requireCapability, requireCompanyAccess } from "./permissions";
 import { companyManagementCapabilities, type Capability } from "../src/lib/permissions";
 import { nonEmpty } from "./validation";
@@ -141,42 +141,43 @@ export function cycleDueDayIndex(cycleEnd: number, timeZone?: string | null) {
   return localDayIndexAt(cycleEnd - 1, timeZone);
 }
 
-export function occurrenceDeadline(calendar: WorkCalendar, recurrence: JdRecurrence, cycleEnd: number, timeZone?: string | null): number | null {
+export function occurrenceDeadline(calendar: WorkCalendar, grid: JdGrid, cycleEnd: number, timeZone?: string | null): number | null {
   const zone = timeZoneOrDefault(timeZone);
   const dueIndex = cycleDueDayIndex(cycleEnd, zone);
   if (isWorkingDayIndex(calendar, dueIndex)) return cycleEnd;
+  const { recurrence } = jdSchedule(grid);
   if (recurrence === "daily" || recurrence === "every_other_day") return null;
   return localDayBoundaryUtc(nextWorkingDayIndex(calendar, dueIndex) + 1, zone);
 }
 
-export function effectiveCurrentJdCycle(calendar: WorkCalendar, recurrence: JdRecurrence, now = Date.now(), timeZone?: string | null) {
-  const cycle = currentJdCycle(recurrence, now, timeZone);
+export function effectiveCurrentJdCycle(calendar: WorkCalendar, grid: JdGrid, now = Date.now(), timeZone?: string | null) {
+  const cycle = currentJdCycle(grid, now, timeZone);
   let start = cycle.start;
   for (let i = 0; i < WORKING_DAY_SCAN_LIMIT; i++) {
-    const prevDeadline = occurrenceDeadline(calendar, recurrence, start, timeZone);
+    const prevDeadline = occurrenceDeadline(calendar, grid, start, timeZone);
     if (prevDeadline === null || prevDeadline <= now) break;
-    start = previousJdCycleStart(start, recurrence, timeZone);
+    start = previousJdCycleStart(start, grid, timeZone);
   }
-  if (start !== cycle.start) return { start, end: nextJdCycleStart(start, recurrence, timeZone) };
-  if (occurrenceDeadline(calendar, recurrence, cycle.end, timeZone) !== null) return cycle;
+  if (start !== cycle.start) return { start, end: nextJdCycleStart(start, grid, timeZone) };
+  if (occurrenceDeadline(calendar, grid, cycle.end, timeZone) !== null) return cycle;
   for (let i = 0; i < WORKING_DAY_SCAN_LIMIT; i++) {
-    start = nextJdCycleStart(start, recurrence, timeZone);
-    const end = nextJdCycleStart(start, recurrence, timeZone);
-    if (occurrenceDeadline(calendar, recurrence, end, timeZone) !== null) return { start, end };
+    start = nextJdCycleStart(start, grid, timeZone);
+    const end = nextJdCycleStart(start, grid, timeZone);
+    if (occurrenceDeadline(calendar, grid, end, timeZone) !== null) return { start, end };
   }
   return cycle;
 }
 
 export type JdOccurrence = { start: number; end: number; deadline: number };
 
-export function elapsedJdOccurrences(calendar: WorkCalendar, recurrence: JdRecurrence, activeAt: number, now = Date.now(), maxCycles = 200, timeZone?: string | null, throughStart?: number): { occurrences: JdOccurrence[]; nextActiveAt: number } {
-  const currentStart = throughStart ?? currentJdCycle(recurrence, now, timeZone).start;
-  let start = currentJdCycle(recurrence, activeAt, timeZone).start;
+export function elapsedJdOccurrences(calendar: WorkCalendar, grid: JdGrid, activeAt: number, now = Date.now(), maxCycles = 200, timeZone?: string | null, throughStart?: number): { occurrences: JdOccurrence[]; nextActiveAt: number } {
+  const currentStart = throughStart ?? currentJdCycle(grid, now, timeZone).start;
+  let start = currentJdCycle(grid, activeAt, timeZone).start;
   const occurrences: JdOccurrence[] = [];
   while (start < currentStart && occurrences.length < maxCycles) {
-    const end = nextJdCycleStart(start, recurrence, timeZone);
+    const end = nextJdCycleStart(start, grid, timeZone);
     if (end <= now) {
-      const deadline = occurrenceDeadline(calendar, recurrence, end, timeZone);
+      const deadline = occurrenceDeadline(calendar, grid, end, timeZone);
       if (deadline !== null && deadline <= now) occurrences.push({ start, end, deadline });
       else if (deadline !== null) return { occurrences, nextActiveAt: start };
     }
@@ -185,16 +186,16 @@ export function elapsedJdOccurrences(calendar: WorkCalendar, recurrence: JdRecur
   return { occurrences, nextActiveAt: start };
 }
 
-export function jdOccurrencesDueBetween(calendar: WorkCalendar, recurrence: JdRecurrence, activeAt: number, now: number, rangeStart: number, rangeEnd: number, maxCycles = 200, timeZone?: string | null): { occurrences: JdOccurrence[]; truncated: boolean } {
-  const current = currentJdCycle(recurrence, now, timeZone);
-  const floor = currentJdCycle(recurrence, activeAt, timeZone).start;
+export function jdOccurrencesDueBetween(calendar: WorkCalendar, grid: JdGrid, activeAt: number, now: number, rangeStart: number, rangeEnd: number, maxCycles = 200, timeZone?: string | null): { occurrences: JdOccurrence[]; truncated: boolean } {
+  const current = currentJdCycle(grid, now, timeZone);
+  const floor = currentJdCycle(grid, activeAt, timeZone).start;
   const occurrences: JdOccurrence[] = [];
   let truncated = false;
   let end = current.start;
   while (end > floor) {
-    const start = previousJdCycleStart(end, recurrence, timeZone);
+    const start = previousJdCycleStart(end, grid, timeZone);
     if (start < floor) break;
-    const deadline = occurrenceDeadline(calendar, recurrence, end, timeZone);
+    const deadline = occurrenceDeadline(calendar, grid, end, timeZone);
     if ((deadline ?? end) - 1 < rangeStart) break;
     if (deadline !== null && deadline - 1 <= rangeEnd) {
       if (occurrences.length >= maxCycles) {
