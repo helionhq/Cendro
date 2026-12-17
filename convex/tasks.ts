@@ -55,6 +55,7 @@ const statusValidator = v.union(v.literal("due"), v.literal("in_progress"), v.li
 const jdFrequencyFilterValidator = v.union(v.literal("all"), v.literal("daily"), v.literal("every_other_day"), v.literal("weekly"), v.literal("semimonthly"), v.literal("monthly"), v.literal("quarterly"), v.literal("semiannually"), v.literal("annually"));
 const TASK_LIST_ORDER_LIMIT = 2_000;
 const TASK_LIST_ORDER_MAX_SERIALIZED_BYTES = 128 * 1024;
+const TASK_LIST_ORDER_TOTAL_READ_BUDGET = 3_500;
 const ASSIGNABLE_USER_INITIAL_LIMIT = DEFAULT_QUERY_LIMIT;
 const ASSIGNABLE_USER_SEARCH_MIN_LENGTH = 3;
 const ASSIGNABLE_USER_SEARCH_SCAN_LIMIT = 1_000;
@@ -614,6 +615,7 @@ async function validateTaskListOrder(
   taskType: "jd",
   orderedIds: string[],
   caps?: Set<Capability>,
+  precomputedAuth?: TaskVisibilityAuth,
 ): Promise<Doc<"jdTasks">[]>;
 async function validateTaskListOrder(
   ctx: MutationCtx,
@@ -622,6 +624,7 @@ async function validateTaskListOrder(
   taskType: "one_time",
   orderedIds: string[],
   caps?: Set<Capability>,
+  precomputedAuth?: TaskVisibilityAuth,
 ): Promise<Doc<"oneTimeTasks">[]>;
 async function validateTaskListOrder(
   ctx: MutationCtx,
@@ -630,8 +633,9 @@ async function validateTaskListOrder(
   taskType: TaskKind,
   orderedIds: string[],
   caps?: Set<Capability>,
+  precomputedAuth?: TaskVisibilityAuth,
 ) {
-  const auth = await taskVisibilityAuth(ctx, companyId, membership, caps);
+  const auth = precomputedAuth ?? (await taskVisibilityAuth(ctx, companyId, membership, caps));
   if (taskType === "jd") {
     const normalized: Doc<"jdTasks">[] = [];
     for (const rawId of orderedIds) {
@@ -657,6 +661,83 @@ async function validateTaskListOrder(
     normalized.push(task);
   }
   return normalized;
+}
+
+async function mergeHiddenJdOrderPartition(
+  ctx: MutationCtx,
+  companyId: Id<"companies">,
+  membership: Doc<"companyMemberships">,
+  auth: TaskVisibilityAuth,
+  submittedTasks: Doc<"jdTasks">[],
+  previousOrder: readonly string[] | undefined,
+  requireAssignee: boolean,
+): Promise<Id<"jdTasks">[]> {
+  const submittedIds = submittedTasks.map((task) => task._id);
+  if (!previousOrder?.length || submittedTasks.length === 0) return submittedIds;
+  const submittedPaused = submittedTasks[0].pausedAt !== undefined;
+  if (submittedTasks.some((task) => (task.pausedAt !== undefined) !== submittedPaused)) {
+    return submittedIds;
+  }
+  const remainingSlots = TASK_LIST_ORDER_LIMIT - submittedIds.length;
+  if (remainingSlots <= 0) return submittedIds;
+
+  const submittedSet = new Set<string>(submittedIds);
+  const preservedOpposite = new Set<Id<"jdTasks">>();
+  const checked = new Set<string>();
+  let remainingReads = Math.min(TASK_LIST_ORDER_LIMIT, Math.max(0, TASK_LIST_ORDER_TOTAL_READ_BUDGET - submittedIds.length));
+
+  for (const rawId of previousOrder) {
+    if (preservedOpposite.size >= remainingSlots) break;
+    if (submittedSet.has(rawId) || checked.has(rawId)) continue;
+    checked.add(rawId);
+    if (remainingReads <= 0) break;
+    const id = ctx.db.normalizeId("jdTasks", rawId);
+    if (!id) continue;
+    remainingReads -= 1;
+    const task = await ctx.db.get(id);
+    if (
+      !task ||
+      task.companyId !== companyId ||
+      (task.pausedAt !== undefined) === submittedPaused ||
+      (requireAssignee && !task.assigneeMembershipIds.includes(membership._id)) ||
+      !(await visible(ctx, companyId, membership, task, "jd", auth))
+    ) {
+      continue;
+    }
+    preservedOpposite.add(task._id);
+  }
+
+  if (preservedOpposite.size === 0) return submittedIds;
+
+  const merged: Id<"jdTasks">[] = [];
+  const seen = new Set<string>();
+  const preservedToEmit = new Set(preservedOpposite);
+  let submittedIndex = 0;
+  for (const rawId of previousOrder) {
+    if (seen.has(rawId)) continue;
+    seen.add(rawId);
+    if (submittedSet.has(rawId)) {
+      merged.push(submittedIds[submittedIndex++]);
+    } else {
+      const normalized = ctx.db.normalizeId("jdTasks", rawId);
+      if (normalized && preservedToEmit.delete(normalized)) merged.push(normalized);
+    }
+  }
+  while (submittedIndex < submittedIds.length) {
+    merged.push(submittedIds[submittedIndex++]);
+  }
+  while (JSON.stringify(merged).length > TASK_LIST_ORDER_MAX_SERIALIZED_BYTES) {
+    let removed = false;
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      if (preservedOpposite.has(merged[i])) {
+        merged.splice(i, 1);
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) break;
+  }
+  return merged;
 }
 
 async function taskListOrderKeyMap(ctx: Ctx, companyId: Id<"companies">, membershipId: Id<"companyMemberships">, taskType: TaskKind) {
@@ -909,13 +990,21 @@ export const saveCustomView = mutation({
     if (!Number.isSafeInteger(args.expectedRevision) || args.expectedRevision < 0 || (view?.revision ?? 0) !== args.expectedRevision) {
       throw new ConvexError("Task custom view was updated. Refresh and try again.");
     }
-    const tasks = args.taskType === "jd"
-      ? await validateTaskListOrder(ctx, args.companyId, membership, "jd", args.orderedIds, capabilities)
-      : await validateTaskListOrder(ctx, args.companyId, membership, "one_time", args.orderedIds, capabilities);
-    for (const task of tasks) {
-      if (!task.assigneeMembershipIds.includes(membership._id)) throw new ConvexError("Task not found.");
+    const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
+    let orderedIds: string[];
+    if (args.taskType === "jd") {
+      const tasks = await validateTaskListOrder(ctx, args.companyId, membership, "jd", args.orderedIds, capabilities, auth);
+      for (const task of tasks) {
+        if (!task.assigneeMembershipIds.includes(membership._id)) throw new ConvexError("Task not found.");
+      }
+      orderedIds = await mergeHiddenJdOrderPartition(ctx, args.companyId, membership, auth, tasks, view?.orderedIds, true);
+    } else {
+      const tasks = await validateTaskListOrder(ctx, args.companyId, membership, "one_time", args.orderedIds, capabilities, auth);
+      for (const task of tasks) {
+        if (!task.assigneeMembershipIds.includes(membership._id)) throw new ConvexError("Task not found.");
+      }
+      orderedIds = tasks.map((task) => task._id);
     }
-    const orderedIds = tasks.map((task) => task._id);
     const revision = args.expectedRevision + 1;
     if (view) await ctx.db.patch(view._id, { orderedIds, revision });
     else await ctx.db.insert("taskCustomViews", { companyId: args.companyId, membershipId: membership._id, taskType: args.taskType, orderedIds, revision });
@@ -986,9 +1075,18 @@ export const saveListOrder = mutation({
     const revision = args.expectedRevision + 1;
     let preferenceId: Id<"taskListPreferences">;
 
+    const auth = await taskVisibilityAuth(ctx, args.companyId, membership, capabilities);
     if (args.taskType === "jd") {
-      const tasks = await validateTaskListOrder(ctx, args.companyId, membership, "jd", args.orderedIds, capabilities);
-      const customOrder = tasks.map((task) => task._id);
+      const tasks = await validateTaskListOrder(ctx, args.companyId, membership, "jd", args.orderedIds, capabilities, auth);
+      const customOrder = await mergeHiddenJdOrderPartition(
+        ctx,
+        args.companyId,
+        membership,
+        auth,
+        tasks,
+        preference?.taskType === "jd" ? preference.customOrder : undefined,
+        false,
+      );
       if (preference) {
         await ctx.db.patch(preference._id, { sort: { mode: "custom" }, customOrder, orderFormat: "vector", revision, updatedAt: now });
         preferenceId = preference._id;
@@ -1005,7 +1103,7 @@ export const saveListOrder = mutation({
         });
       }
     } else {
-      const tasks = await validateTaskListOrder(ctx, args.companyId, membership, "one_time", args.orderedIds, capabilities);
+      const tasks = await validateTaskListOrder(ctx, args.companyId, membership, "one_time", args.orderedIds, capabilities, auth);
       const customOrder = tasks.map((task) => task._id);
       if (preference) {
         await ctx.db.patch(preference._id, { sort: { mode: "custom" }, customOrder, orderFormat: "vector", revision, updatedAt: now });

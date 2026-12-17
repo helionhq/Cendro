@@ -39,7 +39,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { RequiredIndicator } from "@/components/ui/required-indicator";
-import { ListPreferenceController, type ListPreference, type ListPreferenceControllerOptions } from "@/lib/list-preference-controller";
+import { acquireListPreferenceController, type ListPreference, type ListPreferenceControllerOptions } from "@/lib/list-preference-controller";
 import { insertListItem } from "@/lib/list-drag";
 import { useIsCoarsePointer } from "@/lib/use-is-coarse-pointer";
 import { mergeFilteredListOrder, sameListOrder } from "@/lib/list-order";
@@ -902,25 +902,35 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
   });
   const setListSort = useMutation(api.sops.setListSort);
   const saveListOrder = useMutation(api.sops.saveListOrder);
-  const [preferenceController] = useState(() => new ListPreferenceController<SopListSort>(async (command) => {
-    if (!activeCompanyId) throw new Error("No active company.");
-    const args = { companyId: activeCompanyId, expectedRevision: command.expectedRevision };
-    const saved = command.orderedIds !== undefined
-      ? await saveListOrder({ ...args, orderedIds: command.orderedIds as Id<"sops">[] })
-      : await setListSort({ ...args, sort: command.sort });
-    return {
-      sort: saved.sort as SopListSort,
-      customOrder: saved.customOrder?.map(String) ?? null,
-      orderFormat: "vector",
-      revision: saved.revision,
-    };
-  }, sopListPreferenceMessages));
+  const controllerScope = activeCompanyId && active?.membership._id
+    ? `${activeCompanyId}:${active.membership._id}:sop:preference`
+    : undefined;
+  const [preferenceController] = useState(() => acquireListPreferenceController<SopListSort>(
+    controllerScope,
+    async (command) => {
+      if (!activeCompanyId) throw new Error("No active company.");
+      const args = { companyId: activeCompanyId, expectedRevision: command.expectedRevision };
+      const saved = command.orderedIds !== undefined
+        ? await saveListOrder({ ...args, orderedIds: command.orderedIds as Id<"sops">[] })
+        : await setListSort({ ...args, sort: command.sort });
+      return {
+        sort: saved.sort as SopListSort,
+        customOrder: saved.customOrder?.map(String) ?? null,
+        orderFormat: "vector",
+        revision: saved.revision,
+      };
+    },
+    sopListPreferenceMessages,
+  ));
   const preferenceState = useSyncExternalStore(preferenceController.subscribe, preferenceController.getSnapshot, preferenceController.getSnapshot);
   const preferencePending = preferenceState.pending;
   useLayoutEffect(() => {
+    preferenceController.attach();
+    return () => preferenceController.detach();
+  }, [preferenceController]);
+  useLayoutEffect(() => {
     if (subscribedPreference) preferenceController.receive(subscribedPreference);
   }, [preferenceController, subscribedPreference]);
-  useEffect(() => () => preferenceController.cancel(), [preferenceController]);
   useEffect(() => {
     if (preferenceState.error) setInlineError(preferenceState.error);
   }, [preferenceState.error]);
