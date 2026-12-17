@@ -21,6 +21,7 @@ type Write<TSort extends ListSortLike> = (
 type Flight<TSort extends ListSortLike> = {
   command: Command<TSort>;
   target: ListPreference<TSort>;
+  baseOrder: readonly string[] | null;
   expectedRevision: number;
 };
 type Snapshot<TSort extends ListSortLike> = {
@@ -31,15 +32,38 @@ type Snapshot<TSort extends ListSortLike> = {
   error: string | null;
 };
 
-function samePreference<TSort extends ListSortLike>(
-  left: ListPreference<TSort>,
-  right: ListPreference<TSort>,
+function sameOrderOrPreservedFromBase(
+  actual: readonly string[],
+  submitted: readonly string[],
+  baseOrder: readonly string[] | null,
 ) {
-  return JSON.stringify(left.sort) === JSON.stringify(right.sort) &&
-    left.orderFormat === right.orderFormat &&
-    (left.customOrder === null || right.customOrder === null
-      ? left.customOrder === right.customOrder
-      : sameListOrder(left.customOrder, right.customOrder));
+  if (sameListOrder(actual, submitted)) return true;
+  if (submitted.length === 0 || !baseOrder?.length) return false;
+  const submittedSet = new Set(submitted);
+  const baseSet = new Set(baseOrder);
+  const filtered: string[] = [];
+  for (const id of actual) {
+    if (submittedSet.has(id)) filtered.push(id);
+    else if (!baseSet.has(id)) return false;
+  }
+  return sameListOrder(filtered, submitted);
+}
+
+function matchesCommand<TSort extends ListSortLike>(
+  actual: ListPreference<TSort>,
+  target: ListPreference<TSort>,
+  command: Command<TSort>,
+  baseOrder: readonly string[] | null,
+) {
+  if (JSON.stringify(actual.sort) !== JSON.stringify(target.sort) || actual.orderFormat !== target.orderFormat) {
+    return false;
+  }
+  if (command.orderedIds !== undefined) {
+    return actual.customOrder !== null && sameOrderOrPreservedFromBase(actual.customOrder, command.orderedIds, baseOrder);
+  }
+  return actual.customOrder === null || target.customOrder === null
+    ? actual.customOrder === target.customOrder
+    : sameListOrder(actual.customOrder, target.customOrder);
 }
 
 function customSort<TSort extends ListSortLike>() {
@@ -50,6 +74,7 @@ export class ListPreferenceController<TSort extends ListSortLike> {
   private server: ListPreference<TSort> | undefined;
   private flight: Flight<TSort> | null = null;
   private queued: Command<TSort> | null = null;
+  private detached = false;
   private listeners = new Set<() => void>();
   private snapshot: Snapshot<TSort> = {
     preference: undefined, pending: false, sorting: false, dragVersion: 0, error: null,
@@ -68,15 +93,16 @@ export class ListPreferenceController<TSort extends ListSortLike> {
 
   private publish(patch: Partial<Snapshot<TSort>>) {
     this.snapshot = { ...this.snapshot, ...patch };
-    this.listeners.forEach((listener) => listener());
+    if (!this.detached) this.listeners.forEach((listener) => listener());
   }
 
   receive(preference: ListPreference<TSort>) {
+    if (this.detached) return;
     if (this.server && preference.revision <= this.server.revision) return;
     const flight = this.flight;
     this.server = preference;
     if (flight) {
-      if (preference.revision === flight.expectedRevision + 1 && samePreference(preference, flight.target)) return;
+      if (preference.revision === flight.expectedRevision + 1 && matchesCommand(preference, flight.target, flight.command, flight.baseOrder)) return;
       this.fail(this.messages.conflict);
     } else {
       this.publish({ preference, dragVersion: this.snapshot.dragVersion + 1 });
@@ -84,12 +110,12 @@ export class ListPreferenceController<TSort extends ListSortLike> {
   }
 
   saveOrder(orderedIds: string[]) {
-    if (!this.server || this.snapshot.sorting) return;
+    if (this.detached || !this.server || this.snapshot.sorting) return;
     this.enqueue({ sort: customSort<TSort>(), orderedIds: [...orderedIds] });
   }
 
   saveSort(sort: TSort) {
-    if (!this.server || this.flight || JSON.stringify(sort) === JSON.stringify(this.snapshot.preference?.sort)) return;
+    if (this.detached || !this.server || this.flight || JSON.stringify(sort) === JSON.stringify(this.snapshot.preference?.sort)) return;
     this.enqueue({ sort });
   }
 
@@ -114,7 +140,12 @@ export class ListPreferenceController<TSort extends ListSortLike> {
     if (!this.queued || !this.server) return;
     const command = this.queued;
     this.queued = null;
-    const flight = { command, target: this.target(command), expectedRevision: this.server.revision };
+    const flight: Flight<TSort> = {
+      command,
+      target: this.target(command),
+      baseOrder: this.server.customOrder,
+      expectedRevision: this.server.revision,
+    };
     this.flight = flight;
     try {
       const saved = await this.write({ ...command, expectedRevision: flight.expectedRevision });
@@ -125,7 +156,7 @@ export class ListPreferenceController<TSort extends ListSortLike> {
       }
       this.server = saved;
       this.flight = null;
-      if (this.queued && !samePreference(saved, this.target(this.queued))) {
+      if (this.queued && !matchesCommand(saved, this.target(this.queued), this.queued, saved.customOrder)) {
         void this.flush();
       } else {
         this.queued = null;
@@ -133,10 +164,14 @@ export class ListPreferenceController<TSort extends ListSortLike> {
       }
     } catch (error) {
       if (this.flight !== flight) return;
-      if (this.server.revision === flight.expectedRevision + 1 && samePreference(this.server, flight.target)) {
+      if (this.server.revision === flight.expectedRevision + 1 && matchesCommand(this.server, flight.target, flight.command, flight.baseOrder)) {
         this.flight = null;
-        if (this.queued) void this.flush();
-        else this.publish({ preference: this.server, pending: false, sorting: false });
+        if (this.queued && !matchesCommand(this.server, this.target(this.queued), this.queued, this.server.customOrder)) {
+          void this.flush();
+        } else {
+          this.queued = null;
+          this.publish({ preference: this.server, pending: false, sorting: false });
+        }
       } else {
         this.fail(error instanceof Error ? error.message : this.messages.saveFailed);
       }
@@ -152,8 +187,11 @@ export class ListPreferenceController<TSort extends ListSortLike> {
     });
   }
 
-  cancel() {
-    this.flight = null;
-    this.queued = null;
+  attach() {
+    this.detached = false;
+  }
+
+  detach() {
+    this.detached = true;
   }
 }

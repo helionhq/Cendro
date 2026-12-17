@@ -72,14 +72,41 @@ test("external updates and failures discard dependent moves instead of restoring
   expect(controller.getSnapshot().error).toContain("another session");
 });
 
-test("a completion from an unmounted scope cannot change its replacement", async () => {
+test("detaching on unmount flushes queued moves without notifying unmounted listeners or its replacement", async () => {
   const { controller, writes } = harness(taskMessages, taskInitial);
+  let notifications = 0;
+  controller.subscribe(() => { notifications += 1; });
   controller.saveOrder(["C", "A", "B"]);
-  controller.cancel();
+  controller.saveOrder(["B", "C", "A"]);
+  notifications = 0;
+  controller.detach();
   const replacement = harness(taskMessages, taskInitial).controller;
   writes[0].resolve({ ...taskInitial, customOrder: ["C", "A", "B"], revision: 2 });
   await Promise.resolve();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ orderedIds: ["B", "C", "A"], expectedRevision: 2 });
+  writes[1].resolve({ ...taskInitial, customOrder: ["B", "C", "A"], revision: 3 });
+  await Promise.resolve();
+  expect(notifications).toBe(0);
   expect(replacement.getSnapshot().preference).toEqual(taskInitial);
+});
+
+test("accepts server-merged hidden IDs from the previous order while still rejecting conflicts", async () => {
+  const initial: ListPreference<TaskListSort> = {
+    sort: { mode: "custom" }, customOrder: ["A", "P", "B", "C"], revision: 1, orderFormat: "vector",
+  };
+  const { controller, writes } = harness(taskMessages, initial);
+  controller.saveOrder(["C", "A", "B"]);
+  const merged = { ...initial, customOrder: ["C", "P", "A", "B"], revision: 2 };
+  controller.receive(merged);
+  expect(controller.getSnapshot().error).toBeNull();
+  writes[0].resolve(merged);
+  await Promise.resolve();
+  expect(controller.getSnapshot()).toMatchObject({ pending: false, error: null, preference: merged });
+
+  controller.saveOrder(["B", "C", "A"]);
+  controller.receive({ ...initial, customOrder: ["C", "P", "B", "A"], revision: 3 });
+  expect(controller.getSnapshot().error).toBe(taskMessages.conflict);
 });
 
 test("a legacy null order does not acknowledge a vector order save", () => {

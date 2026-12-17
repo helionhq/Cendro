@@ -290,6 +290,34 @@ test("Custom keeps queued moves when its subscription arrives before the save ac
   expect(state.writes).toHaveLength(2);
 });
 
+test("Custom flushes queued moves even if the page unmounts before the first save finishes, and guards unload while saving", async () => {
+  const listeners = new Set<EventListenerOrEventListenerObject>();
+  const addSpy = vi.spyOn(window, "addEventListener").mockImplementation((type, listener) => {
+    if (type === "beforeunload") listeners.add(listener);
+  });
+  const removeSpy = vi.spyOn(window, "removeEventListener").mockImplementation((type, listener) => {
+    if (type === "beforeunload") listeners.delete(listener);
+  });
+  try {
+    await mount("one");
+    expect(listeners.size).toBe(0);
+    await act(async () => state.drop!("B", { anchorId: "A", edge: "before" }));
+    await act(async () => state.drop!("C", { anchorId: "B", edge: "before" }));
+    expect(listeners.size).toBe(1);
+    expect(state.writes).toHaveLength(1);
+    await act(async () => root!.unmount());
+    root = undefined;
+    expect(listeners.size).toBe(0);
+    await act(async () => state.writes[0].resolve({ orderedIds: ["B", "A", "C"], revision: 1 }));
+    expect(state.writes).toHaveLength(2);
+    expect(state.writes[1].args).toMatchObject({ orderedIds: ["C", "B", "A"], expectedRevision: 1 });
+    await act(async () => state.writes[1].resolve({ orderedIds: ["C", "B", "A"], revision: 2 }));
+  } finally {
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+  }
+});
+
 test.each([true, false])("reordering excludes optimistic creation rows (Custom: %s)", async (custom) => {
   state.pending = true;
   await mount("one", custom);

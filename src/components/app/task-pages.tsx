@@ -2321,16 +2321,36 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
   }, taskListPreferenceMessages));
   const preferenceState = useSyncExternalStore(preferenceController.subscribe, preferenceController.getSnapshot, preferenceController.getSnapshot);
   const preferencePending = preferenceState.pending;
+  const anyOrderPending = preferencePending || customViewState.pending;
+  useLayoutEffect(() => {
+    preferenceController.attach();
+    customViewController.attach();
+    return () => {
+      preferenceController.detach();
+      customViewController.detach();
+    };
+  }, [preferenceController, customViewController]);
   useLayoutEffect(() => {
     if (subscribedPreference) preferenceController.receive(subscribedPreference);
   }, [preferenceController, subscribedPreference]);
   useLayoutEffect(() => {
     if (subscribedCustomView) customViewController.receive(subscribedCustomView);
   }, [customViewController, subscribedCustomView]);
-  useEffect(() => () => { preferenceController.cancel(); customViewController.cancel(); }, [preferenceController, customViewController]);
   useEffect(() => {
-    if (preferenceState.error || customViewState.error) setInlineError(preferenceState.error ?? customViewState.error);
-  }, [preferenceState.error, customViewState.error]);
+    if (!anyOrderPending) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [anyOrderPending]);
+  useEffect(() => {
+    if (preferenceState.error) setInlineError(preferenceState.error);
+  }, [preferenceState.error]);
+  useEffect(() => {
+    if (customViewState.error) setInlineError(customViewState.error);
+  }, [customViewState.error]);
   const base = kind === "jd" ? "/jd-tasks" : "/one-time-tasks";
   const pageTitle = kind === "jd" ? "Job Description" : "Tasks";
   const description = kind === "jd" ? "Track and manage recurring responsibilities and scheduled duties." : "Track and manage assignments, action items, and upcoming deadlines.";

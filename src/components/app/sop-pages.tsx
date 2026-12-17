@@ -918,9 +918,21 @@ function SopListContent({ selectedId }: { selectedId?: string }) {
   const preferenceState = useSyncExternalStore(preferenceController.subscribe, preferenceController.getSnapshot, preferenceController.getSnapshot);
   const preferencePending = preferenceState.pending;
   useLayoutEffect(() => {
+    preferenceController.attach();
+    return () => preferenceController.detach();
+  }, [preferenceController]);
+  useLayoutEffect(() => {
     if (subscribedPreference) preferenceController.receive(subscribedPreference);
   }, [preferenceController, subscribedPreference]);
-  useEffect(() => () => preferenceController.cancel(), [preferenceController]);
+  useEffect(() => {
+    if (!preferencePending) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [preferencePending]);
   useEffect(() => {
     if (preferenceState.error) setInlineError(preferenceState.error);
   }, [preferenceState.error]);

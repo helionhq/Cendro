@@ -42,6 +42,42 @@ describe("task list preferences", () => {
     expect(await f.asUser("adminB").query(api.tasks.getCustomView, { companyId: f.companyB, taskType: "jd" })).toEqual({ orderedIds: [], revision: 0 });
     expect(await admin.query(api.tasks.getListPreference, { companyId: f.companyA, taskType: "jd" })).toMatchObject({ sort: { mode: "default" }, customOrder: null });
   });
+
+  test("preserves JD tasks in the opposite active/paused partition when saving custom views and list orders", async () => {
+    const f = await createAuthzFixture();
+    const admin = f.asUser("adminA");
+    const t1 = await admin.mutation(api.tasks.createJd, { companyId: f.companyA, title: "First", recurrence: "daily", assigneeMembershipIds: [f.adminM] });
+    const t2 = await admin.mutation(api.tasks.createJd, { companyId: f.companyA, title: "Second", recurrence: "daily", assigneeMembershipIds: [f.adminM] });
+    const t3 = await admin.mutation(api.tasks.createJd, { companyId: f.companyA, title: "Third", recurrence: "daily", assigneeMembershipIds: [f.adminM] });
+    const t4 = await admin.mutation(api.tasks.createJd, { companyId: f.companyA, title: "Fourth", recurrence: "daily", assigneeMembershipIds: [f.adminM] });
+
+    await admin.mutation(api.tasks.saveCustomView, {
+      companyId: f.companyA, taskType: "jd", orderedIds: [t4, t2, t3, t1], expectedRevision: 0,
+    });
+    await admin.mutation(api.tasks.saveListOrder, {
+      companyId: f.companyA, taskType: "jd", orderedIds: [t4, t2, t3, t1], expectedRevision: 0,
+    });
+
+    // Pause t2 and t3, then reorder active tasks in Custom view and inactive tasks in All/My list order.
+    await admin.mutation(api.tasks.setJdPausedBulk, { companyId: f.companyA, taskIds: [t2, t3], paused: true });
+
+    const customAfterActiveDrag = await admin.mutation(api.tasks.saveCustomView, {
+      companyId: f.companyA, taskType: "jd", orderedIds: [t1, t4], expectedRevision: 1,
+    });
+    expect(customAfterActiveDrag).toEqual({ orderedIds: [t1, t2, t3, t4], revision: 2 });
+
+    const listAfterPausedDrag = await admin.mutation(api.tasks.saveListOrder, {
+      companyId: f.companyA, taskType: "jd", orderedIds: [t3, t2], expectedRevision: 1,
+    });
+    expect(listAfterPausedDrag).toMatchObject({ customOrder: [t4, t3, t2, t1], revision: 2 });
+
+    // Deleting a paused task drops it cleanly without failing the next active reorder.
+    await admin.mutation(api.tasks.deleteJd, { companyId: f.companyA, taskId: t3 });
+    const customAfterDelete = await admin.mutation(api.tasks.saveCustomView, {
+      companyId: f.companyA, taskType: "jd", orderedIds: [t4, t1], expectedRevision: 2,
+    });
+    expect(customAfterDelete).toEqual({ orderedIds: [t4, t2, t1], revision: 3 });
+  });
   test("converts legacy keys even from field sorting and rejects a stale save", async () => {
     const f = await createAuthzFixture();
     const admin = f.asUser("adminA");
