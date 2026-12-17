@@ -55,6 +55,7 @@ const statusValidator = v.union(v.literal("due"), v.literal("in_progress"), v.li
 const jdFrequencyFilterValidator = v.union(v.literal("all"), v.literal("daily"), v.literal("every_other_day"), v.literal("weekly"), v.literal("semimonthly"), v.literal("monthly"), v.literal("quarterly"), v.literal("semiannually"), v.literal("annually"));
 const TASK_LIST_ORDER_LIMIT = 2_000;
 const TASK_LIST_ORDER_MAX_SERIALIZED_BYTES = 128 * 1024;
+const TASK_LIST_ORDER_TOTAL_READ_BUDGET = 3_500;
 const ASSIGNABLE_USER_INITIAL_LIMIT = DEFAULT_QUERY_LIMIT;
 const ASSIGNABLE_USER_SEARCH_MIN_LENGTH = 3;
 const ASSIGNABLE_USER_SEARCH_SCAN_LIMIT = 1_000;
@@ -677,15 +678,16 @@ async function mergeHiddenJdOrderPartition(
   if (submittedTasks.some((task) => (task.pausedAt !== undefined) !== submittedPaused)) {
     return submittedIds;
   }
-  const remainingBudget = TASK_LIST_ORDER_LIMIT - submittedIds.length;
-  if (remainingBudget <= 0) return submittedIds;
+  const remainingSlots = TASK_LIST_ORDER_LIMIT - submittedIds.length;
+  if (remainingSlots <= 0) return submittedIds;
 
   const submittedSet = new Set<string>(submittedIds);
   const preservedOpposite = new Set<Id<"jdTasks">>();
   const checked = new Set<string>();
-  let remainingReads = remainingBudget;
+  let remainingReads = Math.min(TASK_LIST_ORDER_LIMIT, Math.max(0, TASK_LIST_ORDER_TOTAL_READ_BUDGET - submittedIds.length));
 
   for (const rawId of previousOrder) {
+    if (preservedOpposite.size >= remainingSlots) break;
     if (submittedSet.has(rawId) || checked.has(rawId)) continue;
     checked.add(rawId);
     if (remainingReads <= 0) break;

@@ -46,7 +46,7 @@ import { TaskImportExportMenu } from "./task-import-dialog";
 import { TaskRail, useTaskRailAutoScroll } from "./task-rail-scroll";
 import { ListDragOverlay, ListDragRailRow, ListSortableRow, useListDrag, type ListDrag } from "./list-dnd";
 import { ListSortHeader } from "./list-sort-header";
-import { ListPreferenceController, type ListPreference, type ListPreferenceControllerOptions } from "@/lib/list-preference-controller";
+import { acquireListPreferenceController, type ListPreference, type ListPreferenceControllerOptions } from "@/lib/list-preference-controller";
 import { mergeFilteredListOrder, restoreListCustomOrder, sameListOrder } from "@/lib/list-order";
 import { insertListItem } from "@/lib/list-drag";
 import { useIsCoarsePointer } from "@/lib/use-is-coarse-pointer";
@@ -2300,28 +2300,38 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
   const setListSort = useMutation(api.tasks.setListSort);
   const saveListOrder = useMutation(api.tasks.saveListOrder);
   const saveCustomView = useMutation(api.tasks.saveCustomView);
-  const [customViewController] = useState(() => new ListPreferenceController<TaskListSort>(async (command) => {
-    if (!activeCompanyId || !command.orderedIds) throw new Error("No custom order to save.");
-    const saved = await saveCustomView({ companyId: activeCompanyId, taskType, orderedIds: command.orderedIds, expectedRevision: command.expectedRevision });
-    return { sort: { mode: "custom" }, customOrder: saved.orderedIds, orderFormat: "vector", revision: saved.revision };
-  }, taskListPreferenceMessages));
+  const controllerScope = activeCompanyId && active?.membership._id
+    ? `${activeCompanyId}:${active.membership._id}:${taskType}`
+    : undefined;
+  const [customViewController] = useState(() => acquireListPreferenceController<TaskListSort>(
+    controllerScope ? `${controllerScope}:custom` : undefined,
+    async (command) => {
+      if (!activeCompanyId || !command.orderedIds) throw new Error("No custom order to save.");
+      const saved = await saveCustomView({ companyId: activeCompanyId, taskType, orderedIds: command.orderedIds, expectedRevision: command.expectedRevision });
+      return { sort: { mode: "custom" }, customOrder: saved.orderedIds, orderFormat: "vector", revision: saved.revision };
+    },
+    taskListPreferenceMessages,
+  ));
   const customViewState = useSyncExternalStore(customViewController.subscribe, customViewController.getSnapshot, customViewController.getSnapshot);
-  const [preferenceController] = useState(() => new ListPreferenceController<TaskListSort>(async (command) => {
-    if (!activeCompanyId) throw new Error("No active company.");
-    const args = { companyId: activeCompanyId, taskType, expectedRevision: command.expectedRevision };
-    const saved = command.orderedIds !== undefined
-      ? await saveListOrder({ ...args, orderedIds: command.orderedIds })
-      : await setListSort({ ...args, sort: command.sort });
-    return {
-      sort: saved.sort as TaskListSort,
-      customOrder: saved.customOrder?.map(String) ?? null,
-      orderFormat: saved.orderFormat,
-      revision: saved.revision,
-    };
-  }, taskListPreferenceMessages));
+  const [preferenceController] = useState(() => acquireListPreferenceController<TaskListSort>(
+    controllerScope ? `${controllerScope}:preference` : undefined,
+    async (command) => {
+      if (!activeCompanyId) throw new Error("No active company.");
+      const args = { companyId: activeCompanyId, taskType, expectedRevision: command.expectedRevision };
+      const saved = command.orderedIds !== undefined
+        ? await saveListOrder({ ...args, orderedIds: command.orderedIds })
+        : await setListSort({ ...args, sort: command.sort });
+      return {
+        sort: saved.sort as TaskListSort,
+        customOrder: saved.customOrder?.map(String) ?? null,
+        orderFormat: saved.orderFormat,
+        revision: saved.revision,
+      };
+    },
+    taskListPreferenceMessages,
+  ));
   const preferenceState = useSyncExternalStore(preferenceController.subscribe, preferenceController.getSnapshot, preferenceController.getSnapshot);
   const preferencePending = preferenceState.pending;
-  const anyOrderPending = preferencePending || customViewState.pending;
   useLayoutEffect(() => {
     preferenceController.attach();
     customViewController.attach();
@@ -2336,15 +2346,6 @@ function TaskListContent({ kind, selectedId }: { kind: Kind; selectedId?: string
   useLayoutEffect(() => {
     if (subscribedCustomView) customViewController.receive(subscribedCustomView);
   }, [customViewController, subscribedCustomView]);
-  useEffect(() => {
-    if (!anyOrderPending) return;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [anyOrderPending]);
   useEffect(() => {
     if (preferenceState.error) setInlineError(preferenceState.error);
   }, [preferenceState.error]);

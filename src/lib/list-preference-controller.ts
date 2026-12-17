@@ -70,10 +70,46 @@ function customSort<TSort extends ListSortLike>() {
   return { mode: "custom" } as TSort;
 }
 
+const activeByScope = new Map<string, ListPreferenceController<ListSortLike>>();
+const pendingControllers = new Set<ListPreferenceController<ListSortLike>>();
+
+function preventUnload(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = "";
+}
+
+function setUnloadPending(controller: ListPreferenceController<ListSortLike>, pending: boolean) {
+  if (pending) {
+    const wasEmpty = pendingControllers.size === 0;
+    pendingControllers.add(controller);
+    if (wasEmpty && typeof window !== "undefined") {
+      window.addEventListener("beforeunload", preventUnload);
+    }
+  } else if (pendingControllers.delete(controller) && pendingControllers.size === 0 && typeof window !== "undefined") {
+    window.removeEventListener("beforeunload", preventUnload);
+  }
+}
+
+export function acquireListPreferenceController<TSort extends ListSortLike>(
+  scope: string | undefined,
+  write: Write<TSort>,
+  messages: ListPreferenceControllerOptions,
+): ListPreferenceController<TSort> {
+  const existing = scope ? (activeByScope.get(scope) as ListPreferenceController<TSort> | undefined) : undefined;
+  if (existing) {
+    existing.configure(write, messages);
+    return existing;
+  }
+  const controller = new ListPreferenceController(write, messages, scope);
+  if (scope) activeByScope.set(scope, controller as unknown as ListPreferenceController<ListSortLike>);
+  return controller;
+}
+
 export class ListPreferenceController<TSort extends ListSortLike> {
   private server: ListPreference<TSort> | undefined;
   private flight: Flight<TSort> | null = null;
   private queued: Command<TSort> | null = null;
+  private attachments = 0;
   private detached = false;
   private listeners = new Set<() => void>();
   private snapshot: Snapshot<TSort> = {
@@ -83,7 +119,13 @@ export class ListPreferenceController<TSort extends ListSortLike> {
   constructor(
     private write: Write<TSort>,
     private messages: ListPreferenceControllerOptions,
+    private scope?: string,
   ) {}
+
+  configure(write: Write<TSort>, messages: ListPreferenceControllerOptions) {
+    this.write = write;
+    this.messages = messages;
+  }
 
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => {
@@ -91,8 +133,21 @@ export class ListPreferenceController<TSort extends ListSortLike> {
     return () => { this.listeners.delete(listener); };
   };
 
+  private releaseScope() {
+    if (this.scope && activeByScope.get(this.scope) === (this as unknown as ListPreferenceController<ListSortLike>)) {
+      activeByScope.delete(this.scope);
+    }
+  }
+
   private publish(patch: Partial<Snapshot<TSort>>) {
+    const wasPending = this.snapshot.pending;
     this.snapshot = { ...this.snapshot, ...patch };
+    if (this.snapshot.pending !== wasPending) {
+      setUnloadPending(this as unknown as ListPreferenceController<ListSortLike>, this.snapshot.pending);
+    }
+    if (!this.snapshot.pending && this.detached) {
+      this.releaseScope();
+    }
     if (!this.detached) this.listeners.forEach((listener) => listener());
   }
 
@@ -188,10 +243,18 @@ export class ListPreferenceController<TSort extends ListSortLike> {
   }
 
   attach() {
+    this.attachments += 1;
     this.detached = false;
+    if (this.scope) {
+      activeByScope.set(this.scope, this as unknown as ListPreferenceController<ListSortLike>);
+    }
   }
 
   detach() {
-    this.detached = true;
+    if (this.attachments > 0) this.attachments -= 1;
+    if (this.attachments === 0) {
+      this.detached = true;
+      if (!this.snapshot.pending) this.releaseScope();
+    }
   }
 }

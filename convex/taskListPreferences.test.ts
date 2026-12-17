@@ -78,6 +78,52 @@ describe("task list preferences", () => {
     });
     expect(customAfterDelete).toEqual({ orderedIds: [t4, t2, t1], revision: 3 });
   });
+
+  test("stale deleted IDs ahead of a paused task do not exhaust the output slot budget", { timeout: 15_000 }, async () => {
+    const f = await createAuthzFixture();
+    const admin = f.asUser("adminA");
+    const now = Date.now();
+    const { activeIds, pausedId, addedActiveId } = await f.t.run(async (ctx) => {
+      const insertJd = (index: number, pausedAt?: number) => ctx.db.insert("jdTasks", {
+        companyId: f.companyA,
+        reference: `JD-${index}`,
+        title: `Task ${index}`,
+        recurrence: "daily",
+        cycleStartedAt: now,
+        status: "due",
+        assigneeMembershipIds: [f.adminM],
+        createdByMembershipId: f.adminM,
+        createdAt: now + index,
+        updatedAt: now + index,
+        ...(pausedAt !== undefined ? { pausedAt } : {}),
+      });
+      const activeIds: Id<"jdTasks">[] = [];
+      for (let i = 1; i <= 1_998; i += 1) activeIds.push(await insertJd(i));
+      const deletedId = await insertJd(1_999);
+      const pausedId = await insertJd(2_000, now);
+      const addedActiveId = await insertJd(2_001);
+      await ctx.db.insert("taskCustomViews", {
+        companyId: f.companyA,
+        membershipId: f.adminM,
+        taskType: "jd",
+        orderedIds: [...activeIds, deletedId, pausedId],
+        revision: 1,
+      });
+      await ctx.db.delete(deletedId);
+      return { activeIds, pausedId, addedActiveId };
+    });
+
+    const saved = await admin.mutation(api.tasks.saveCustomView, {
+      companyId: f.companyA,
+      taskType: "jd",
+      orderedIds: [...activeIds, addedActiveId],
+      expectedRevision: 1,
+    });
+    expect(saved.revision).toBe(2);
+    expect(saved.orderedIds).toHaveLength(2_000);
+    expect(saved.orderedIds).toContain(pausedId);
+    expect(saved.orderedIds).toContain(addedActiveId);
+  });
   test("converts legacy keys even from field sorting and rejects a stale save", async () => {
     const f = await createAuthzFixture();
     const admin = f.asUser("adminA");

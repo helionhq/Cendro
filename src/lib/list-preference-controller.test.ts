@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  acquireListPreferenceController,
   ListPreferenceController,
   type ListPreference,
   type ListPreferenceControllerOptions,
@@ -107,6 +108,41 @@ test("accepts server-merged hidden IDs from the previous order while still rejec
   controller.saveOrder(["B", "C", "A"]);
   controller.receive({ ...initial, customOrder: ["C", "P", "B", "A"], revision: 3 });
   expect(controller.getSnapshot().error).toBe(taskMessages.conflict);
+});
+
+test("reacquiring a pending scope coalesces newer moves behind the earlier save instead of racing", async () => {
+  const writes: Recorded<TaskListSort>[] = [];
+  const write = (command: { sort: TaskListSort; orderedIds?: string[]; expectedRevision: number }) =>
+    new Promise<ListPreference<TaskListSort>>((resolve, reject) => {
+      writes.push({ ...command, resolve, reject });
+    });
+  const scope = "company:member:jd:custom:remount";
+  const first = acquireListPreferenceController(scope, write, taskMessages);
+  first.attach();
+  first.receive(taskInitial);
+  first.saveOrder(["B", "A", "C"]);
+  first.saveOrder(["C", "B", "A"]);
+  first.detach();
+
+  const second = acquireListPreferenceController(scope, write, taskMessages);
+  expect(second).toBe(first);
+  second.attach();
+  second.receive(taskInitial);
+  second.saveOrder(["A", "C", "B"]);
+  expect(writes).toHaveLength(1);
+
+  writes[0].resolve({ ...taskInitial, customOrder: ["B", "A", "C"], revision: 2 });
+  await Promise.resolve();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ orderedIds: ["A", "C", "B"], expectedRevision: 2 });
+  writes[1].resolve({ ...taskInitial, customOrder: ["A", "C", "B"], revision: 3 });
+  await Promise.resolve();
+  expect(second.getSnapshot()).toMatchObject({
+    pending: false,
+    error: null,
+    preference: { customOrder: ["A", "C", "B"], revision: 3 },
+  });
+  second.detach();
 });
 
 test("a legacy null order does not acknowledge a vector order save", () => {

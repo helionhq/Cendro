@@ -53,7 +53,7 @@ const state = vi.hoisted(() => ({
   filterPaused: null as null | ((value: boolean) => void),
   drop: null as null | ((id: string, insertion: ListInsertion) => void),
   selectCustom: null as null | (() => void),
-  writes: [] as { args: { orderedIds: string[]; expectedRevision: number }; resolve: (value: { orderedIds: string[]; revision: number }) => void }[],
+  writes: [] as { args: { orderedIds: string[]; expectedRevision: number }; resolve: (value: { orderedIds: string[]; revision: number }) => void; reject: (error: Error) => void }[],
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), useParams: () => ({ id: state.detail?.task._id }) }));
@@ -139,7 +139,7 @@ vi.mock("convex/react", () => {
         return Object.assign(resolve, { withOptimisticUpdate: () => resolve });
       }
       const mutate = ["tasks:saveCustomView", "tasks:saveListOrder"].includes(name)
-        ? (args: typeof state.writes[number]["args"]) => new Promise<{ orderedIds: string[]; revision: number }>((resolve) => state.writes.push({ args, resolve }))
+        ? (args: typeof state.writes[number]["args"]) => new Promise<{ orderedIds: string[]; revision: number }>((resolve, reject) => state.writes.push({ args, resolve, reject }))
         : name === "tasks:setJdPausedBulk"
           ? async (args: { taskIds: string[]; paused: boolean }) => { state.lifecycleWrites.push(args); }
           : vi.fn();
@@ -226,6 +226,9 @@ let root: Root | undefined;
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = undefined;
+  for (const write of state.writes) write.reject(new Error("test cleanup"));
+  await Promise.resolve();
+  await Promise.resolve();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -290,7 +293,7 @@ test("Custom keeps queued moves when its subscription arrives before the save ac
   expect(state.writes).toHaveLength(2);
 });
 
-test("Custom flushes queued moves even if the page unmounts before the first save finishes, and guards unload while saving", async () => {
+test("Custom keeps unload protection active until detached saves settle and reuses the pending queue on remount", async () => {
   const listeners = new Set<EventListenerOrEventListenerObject>();
   const addSpy = vi.spyOn(window, "addEventListener").mockImplementation((type, listener) => {
     if (type === "beforeunload") listeners.add(listener);
@@ -307,11 +310,22 @@ test("Custom flushes queued moves even if the page unmounts before the first sav
     expect(state.writes).toHaveLength(1);
     await act(async () => root!.unmount());
     root = undefined;
-    expect(listeners.size).toBe(0);
+    expect(listeners.size).toBe(1);
+
+    await mount("one");
+    expect([...state.railRows.keys()]).toEqual(["C", "B", "A"]);
+    await act(async () => state.drop!("A", { anchorId: "C", edge: "before" }));
+    expect(state.writes).toHaveLength(1);
+    await act(async () => root!.unmount());
+    root = undefined;
+    expect(listeners.size).toBe(1);
+
     await act(async () => state.writes[0].resolve({ orderedIds: ["B", "A", "C"], revision: 1 }));
+    expect(listeners.size).toBe(1);
     expect(state.writes).toHaveLength(2);
-    expect(state.writes[1].args).toMatchObject({ orderedIds: ["C", "B", "A"], expectedRevision: 1 });
-    await act(async () => state.writes[1].resolve({ orderedIds: ["C", "B", "A"], revision: 2 }));
+    expect(state.writes[1].args).toMatchObject({ orderedIds: ["A", "C", "B"], expectedRevision: 1 });
+    await act(async () => state.writes[1].resolve({ orderedIds: ["A", "C", "B"], revision: 2 }));
+    expect(listeners.size).toBe(0);
   } finally {
     addSpy.mockRestore();
     removeSpy.mockRestore();
